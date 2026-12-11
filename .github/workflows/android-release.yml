@@ -130,9 +130,7 @@ jobs:
           ANALYZE_EXIT=$?
           set -e
 
-          ERROR_COUNT=$(grep -cE '^[[:space:]]*error[[:space:]]+-' "${REPORT_FILE}" || true)
-          WARNING_COUNT=$(grep -cE '^[[:space:]]*warning[[:space:]]+-' "${REPORT_FILE}" || true)
-          INFO_COUNT=$(grep -cE '^[[:space:]]*info[[:space:]]+-' "${REPORT_FILE}" || true)
+          read -r ERROR_COUNT WARNING_COUNT INFO_COUNT < <(python3 -c 'import re, sys; lines = open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines(); count = lambda s: sum(1 for l in lines if re.match(rf"^\s*{s}\s+[\u2022\-]", l)); print(count("error"), count("warning"), count("info"))' "${REPORT_FILE}")
 
           echo "Flutter analyze summary -> Errors: ${ERROR_COUNT}, Warnings: ${WARNING_COUNT}, Infos: ${INFO_COUNT}"
           {

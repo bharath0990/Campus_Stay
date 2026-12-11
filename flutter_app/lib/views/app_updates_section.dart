@@ -6,7 +6,7 @@ import '../services/app_update_service.dart';
 /// Launches a non-blocking, once-per-session startup update check.
 /// Only prompts the user when a newer verified stable GitHub release exists.
 void runOptionalStartupUpdateCheck(BuildContext context) {
-  AppUpdateService? service;
+  final AppUpdateService service;
   try {
     service = Provider.of<AppUpdateService>(context, listen: false);
   } catch (_) {
@@ -18,7 +18,7 @@ void runOptionalStartupUpdateCheck(BuildContext context) {
   }
 
   unawaited(() async {
-    final result = await service!.checkForUpdates(isStartupCheck: true);
+    final result = await service.checkForUpdates(isStartupCheck: true);
     if (!context.mounted) return;
     if (result.hasUpdate &&
         result.latestRelease != null &&
