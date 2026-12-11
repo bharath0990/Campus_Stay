@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'services/app_update_service.dart';
 import 'services/services.dart';
 import 'views/splash_screen.dart';
 
@@ -31,6 +32,7 @@ class CampusStayApp extends StatelessWidget {
   final AadhaarVerificationService? aadhaarVerificationService;
   final BankPaymentService? bankPaymentService;
   final EmailService? emailService;
+  final AppUpdateService? appUpdateService;
 
   const CampusStayApp({
     super.key,
@@ -43,6 +45,7 @@ class CampusStayApp extends StatelessWidget {
     this.aadhaarVerificationService,
     this.bankPaymentService,
     this.emailService,
+    this.appUpdateService,
   });
 
   @override
@@ -57,6 +60,7 @@ class CampusStayApp extends StatelessWidget {
         Provider<AadhaarVerificationService>(create: (_) => aadhaarVerificationService ?? AadhaarVerificationService()),
         Provider<BankPaymentService>(create: (_) => bankPaymentService ?? BankPaymentService()),
         Provider<EmailService>(create: (_) => emailService ?? EmailService()),
+        Provider<AppUpdateService>(create: (_) => appUpdateService ?? AppUpdateService()),
         Provider<bool>.value(value: supabaseRunning),
       ],
       child: MaterialApp(

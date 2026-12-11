@@ -8,40 +8,35 @@ CampusStay is a real-time student housing ecosystem styled with a **Red & White 
 
 ```
 campus_stay/
-├── supabase/
-│   └── functions/               # Supabase Edge Functions (Deno / TypeScript)
-│       ├── match-roommates/     # Vector compatibility scoring algorithm
-│       ├── suggest-optimal-price# Dynamic pricing intelligence engine
-│       ├── create-razorpay-order# Server-side signed order creation
-│       ├── verify-razorpay-payment # Cryptographic HMAC SHA-256 verification
-│       └── send-email/          # Transactional email dispatcher via SendGrid
-│
-├── supabase_backend/            # Supabase Backend Configuration
-│   ├── schema.sql               # Canonical 18-table PostgreSQL DDL & Storage
-│   ├── triggers.sql             # Atomic profile triggers, rating recalculation, SLA alerts
-│   ├── policies.sql             # Hardened Row-Level Security (RLS) policies
-│   └── functions/               # Gateway function routing
-│
 ├── admin_dashboard/             # Vite + React Administration Panel
-│   ├── src/                     # User management, approvals, complaints, SLA monitor
+│   ├── src/                     # Analytics, payments, approvals, complaints, user directory
 │   ├── index.html               # Entry layout
 │   └── package.json             # React dependencies + @supabase/supabase-js
-│
-├── website/                     # Customer Web Portal & Landing
-│   ├── index.html               # Public hero, interactive simulator, bill splitter
-│   ├── app.js                   # Client portal logic + Supabase realtime integration
-│   ├── styles.css               # Vanilla CSS styles & responsive layout
-│   └── serve.js                 # Node.js HTTP server
 │
 ├── flutter_app/                 # Flutter Mobile Application
 │   ├── lib/
 │   │   ├── main.dart            # Mobile entry point (Crimson Red & White theme)
-│   │   ├── models/              # CSUser, Room, Booking, Chat, Message, Payout models
+│   │   ├── models/              # CSUser, Room, Booking, Chat, Message, FinTech models
 │   │   ├── services/            # Supabase auth, DB, payments, chat, maps, eKYC
 │   │   └── views/               # UI screens (Home, Detail, Matcher, Expenses, Contracts)
 │   └── pubspec.yaml             # Mobile dependency mappings
 │
-├── supabase_setup.sql           # Unified master database initialization script
+├── website/                     # Customer Web Portal & Landing
+│   ├── index.html               # Public hero, student & owner portals
+│   ├── app.js                   # Client portal logic + Supabase integration
+│   ├── styles.css               # Vanilla CSS styles & responsive layout
+│   └── serve.js                 # Node.js HTTP static server
+│
+├── supabase/
+│   ├── config.toml              # Supabase CLI project configuration
+│   ├── migrations/              # Canonical sequential PostgreSQL migrations (00-04)
+│   ├── functions/               # Deno Edge Functions (Razorpay, Webhook, Refunds, Match, Pricing, Email)
+│   └── sql/                     # Legacy standalone SQL scripts & proposed financial fixes
+│
+├── scripts/                     # Production deployment, hotfix, backfill & verification scripts
+├── tests/                       # Verification & regression test suites
+├── docs/                        # Phase reports, DB reconciliation docs & audit trails
+├── CAMPUSSTAY_COMPLETE_AUDIT_REPORT.md  # Latest complete health & security audit
 └── README.md                    # Project documentation
 ```
 
@@ -165,3 +160,44 @@ Edge Functions deployed:
     - **Commission Rules**: Real-time rule modifier (percentage vs fixed fees, fee caps).
     - **Refund Management**: Secure refund initiation with reason capture and transaction reversal.
     - **Dispute Resolution**: Chargeback and dispute tracking interface.
+
+---
+
+## 📱 Android App Download & In-App Updates
+
+CampusStay Android releases are distributed exclusively through the official GitHub repository:
+
+- **Latest Release Download:** [https://github.com/bharath0990/Campus_Stay/releases/latest](https://github.com/bharath0990/Campus_Stay/releases/latest)
+- **All Releases / Version History:** [https://github.com/bharath0990/Campus_Stay/releases](https://github.com/bharath0990/Campus_Stay/releases)
+- **Android Application ID:** `com.campusstay.app`
+- **Minimum Supported Android Version:** Android 7.0 (API level 24, configured via `flutter.minSdkVersion`; `targetSdk` 36)
+- **Current App Version in Source (`pubspec.yaml`):** `1.0.0+1` *(check the Latest Release page above for the newest published APK tag)*
+
+> [!WARNING]
+> **Security Notice:** Always download CampusStay Android APKs **only** from the official GitHub Releases page (`https://github.com/bharath0990/Campus_Stay/releases`). Never install APK files from unofficial mirrors, forwarded messaging links, or temporary GitHub Actions workflow artifacts.
+
+### 1. Installing CampusStay on Android
+1. Open the [Latest Release](https://github.com/bharath0990/Campus_Stay/releases/latest) page on your Android device (or desktop) and download `CampusStay-v<version>.apk` and `SHA256SUMS.txt` (each release also attaches `release-metadata.json`).
+2. *(Recommended — Manual Verification)* Compare the downloaded APK's SHA-256 digest manually against `SHA256SUMS.txt` before installing (browser downloads are not automatically byte-verified by the app prior to installation).
+3. Tap the downloaded `.apk` file to launch Android's **Package Installer**.
+4. If prompted by Android, allow **Install unknown apps** for your browser or file manager, review the installation prompt, and tap **Install**.
+
+### 2. Verifying APK Integrity (`SHA256SUMS.txt`)
+Before installing an APK downloaded through your browser from GitHub Releases, verify its SHA-256 digest manually against `SHA256SUMS.txt`:
+
+- **Linux / macOS:**
+  ```bash
+  sha256sum -c SHA256SUMS.txt
+  ```
+- **Windows PowerShell:**
+  ```powershell
+  Get-FileHash .\CampusStay-v<version>.apk -Algorithm SHA256
+  Get-Content .\SHA256SUMS.txt
+  ```
+
+### 3. Updating CampusStay
+- **From Inside the App:** Open the **Profile** tab (available for both Student and Owner accounts) and scroll to **App Updates**, then tap **Check for Updates**. CampusStay checks `release-metadata.json` (`applicationId`, `versionName`, `versionCode`) and `SHA256SUMS.txt` over HTTPS, and when a newer verified stable release exists, tapping **Download Update** opens the official GitHub Release page in your browser for normal Android Package Installer handoff.
+- **Data Preservation:** When updating with official release builds signed with the same permanent `com.campusstay.app` release key and a higher `versionCode`, Android preserves your local app data.
+
+For release maintainers, keystore generation, GitHub secrets, and automated release pipeline details, see [GITHUB_ANDROID_RELEASE_AND_UPDATE_GUIDE.md](file:///c:/Users/padak/.gemini/antigravity/scratch/campus_stay/GITHUB_ANDROID_RELEASE_AND_UPDATE_GUIDE.md).
+

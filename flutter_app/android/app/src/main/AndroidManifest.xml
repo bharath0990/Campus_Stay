@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
 
     <application
-        android:label="campus_stay"
+        android:label="CampusStay"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

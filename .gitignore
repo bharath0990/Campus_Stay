@@ -33,10 +33,13 @@ out/
 .flutter-plugins-dependencies
 .packages
 
-# Local backups, temp CLI state, and internal snapshots
+# Local backups and temporary Supabase CLI state
 backups/
-.phase*_backup/
 supabase/.temp/
-supabase/config.toml.backup
-payment_function_review.txt
-gsd-template/
+
+# Android release signing credentials & keystores (NEVER commit)
+**/key.properties
+*.jks
+*.keystore
+*.p12
+*.pem

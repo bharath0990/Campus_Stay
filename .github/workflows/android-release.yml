@@ -1,0 +1,257 @@
+name: Android Release APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release:
+    name: Validate, Sign & Release Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flutter_app
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: zulu
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Validate Version & Monotonic Build Number
+        id: version
+        shell: bash
+        run: |
+          VERSION_LINE=$(grep -E '^version:[[:space:]]*' pubspec.yaml | head -n 1 | awk '{print $2}' | tr -d '\r')
+          if [[ ! "$VERSION_LINE" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
+            echo "::error::Invalid pubspec.yaml version format '$VERSION_LINE'. Expected MAJOR.MINOR.PATCH+BUILD_NUMBER."
+            exit 1
+          fi
+
+          VERSION_NAME="${BASH_REMATCH[1]}"
+          BUILD_NUMBER="${BASH_REMATCH[2]}"
+          APP_ID=$(grep -E 'applicationId[[:space:]]*=' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/' | tr -d '\r')
+          if [[ "${APP_ID}" != "com.campusstay.app" ]]; then
+            echo "::error::Expected applicationId 'com.campusstay.app', got '${APP_ID}'."
+            exit 1
+          fi
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "application_id=${APP_ID}" >> "$GITHUB_OUTPUT"
+          echo "Detected applicationId=${APP_ID}, version=${VERSION_NAME}+${BUILD_NUMBER}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            TAG_VERSION="${TAG_NAME#v}"
+            if [[ "$TAG_VERSION" != "$VERSION_NAME" ]]; then
+              echo "::error::Git tag '${TAG_NAME}' does not match pubspec.yaml versionName '${VERSION_NAME}'."
+              exit 1
+            fi
+          fi
+
+          # Ensure Android build number strictly exceeds any previous v* release tag
+          MAX_PREV_BUILD=0
+          CURRENT_TAG=""
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            CURRENT_TAG="${GITHUB_REF#refs/tags/}"
+          fi
+
+          while IFS= read -r tag; do
+            [[ -z "$tag" || "$tag" == "$CURRENT_TAG" ]] && continue
+            PREV_VER=$(git show "${tag}:flutter_app/pubspec.yaml" 2>/dev/null | grep -E '^version:[[:space:]]*' | head -n 1 | awk '{print $2}' | tr -d '\r' || true)
+            if [[ "$PREV_VER" =~ \+([0-9]+)$ ]]; then
+              PREV_BUILD="${BASH_REMATCH[1]}"
+              if (( PREV_BUILD > MAX_PREV_BUILD )); then
+                MAX_PREV_BUILD=$PREV_BUILD
+              fi
+            fi
+          done < <(git tag -l 'v*')
+
+          if (( MAX_PREV_BUILD > 0 && BUILD_NUMBER <= MAX_PREV_BUILD )); then
+            echo "::error::Android build number (${BUILD_NUMBER}) must be strictly greater than previous release build number (${MAX_PREV_BUILD})."
+            exit 1
+          fi
+
+      - name: Verify Required Signing Secrets & Decode Keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [[ -z "${KEYSTORE_BASE64}" || -z "${KEYSTORE_PASSWORD}" || -z "${KEY_ALIAS}" || -z "${KEY_PASSWORD}" ]]; then
+            echo "::error::Missing one or more required release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/campusstay-release.jks"
+          printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > "${KEYSTORE_FILE}"
+          chmod 600 "${KEYSTORE_FILE}"
+
+          if [[ ! -s "${KEYSTORE_FILE}" ]]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+          # Verify keystore readability without printing any secrets
+          keytool -list -keystore "${KEYSTORE_FILE}" -storepass:env KEYSTORE_PASSWORD -alias "${KEY_ALIAS}" >/dev/null
+
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Install Flutter Dependencies
+        run: flutter pub get
+
+      - name: Run Flutter Static Analysis Quality Gate
+        shell: bash
+        run: |
+          set -o pipefail
+          REPORT_FILE="${RUNNER_TEMP}/flutter_analyze.txt"
+          set +e
+          flutter analyze --no-fatal-warnings --no-fatal-infos 2>&1 | tee "${REPORT_FILE}"
+          ANALYZE_EXIT=$?
+          set -e
+
+          ERROR_COUNT=$(grep -cE '^[[:space:]]*error[[:space:]]+-' "${REPORT_FILE}" || true)
+          WARNING_COUNT=$(grep -cE '^[[:space:]]*warning[[:space:]]+-' "${REPORT_FILE}" || true)
+          INFO_COUNT=$(grep -cE '^[[:space:]]*info[[:space:]]+-' "${REPORT_FILE}" || true)
+
+          echo "Flutter analyze summary -> Errors: ${ERROR_COUNT}, Warnings: ${WARNING_COUNT}, Infos: ${INFO_COUNT}"
+          {
+            echo "### Flutter Static Analysis Summary"
+            echo "| Severity | Count |"
+            echo "|---|---:|"
+            echo "| Errors (blocking) | ${ERROR_COUNT} |"
+            echo "| Warnings (non-blocking) | ${WARNING_COUNT} |"
+            echo "| Informational findings (non-blocking) | ${INFO_COUNT} |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          if [[ ${ANALYZE_EXIT} -ne 0 || ${ERROR_COUNT} -gt 0 ]]; then
+            echo "::error::Flutter static analysis failed with ${ERROR_COUNT} error(s)."
+            exit 1
+          fi
+
+      - name: Run Flutter Unit & Widget Tests
+        run: flutter test
+
+      - name: Build Signed Universal Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: flutter build apk --release
+
+      - name: Verify APK Signature, Checksums & Release Metadata
+        shell: bash
+        env:
+          APP_ID: ${{ steps.version.outputs.application_id }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+        run: |
+          RAW_APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [[ ! -f "${RAW_APK}" ]]; then
+            echo "::error::Expected release APK was not generated at ${RAW_APK}."
+            exit 1
+          fi
+
+          APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -z "${APKSIGNER_BIN}" ]]; then
+            echo "::error::Android build-tools apksigner not found on runner."
+            exit 1
+          fi
+
+          EXPECTED_CERT_SHA256="d74224b8603a8f0316055beeeda951f342981a0209cc605b407e6dbc0020524e"
+          SIGN_INFO=$("${APKSIGNER_BIN}" verify -v --print-certs "${RAW_APK}")
+          if ! echo "${SIGN_INFO}" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"; then
+            echo "::error::APK Signature Scheme v2 verification failed."
+            exit 1
+          fi
+          if ! echo "${SIGN_INFO}" | grep -q "Number of signers: 1"; then
+            echo "::error::Expected exactly 1 APK signer."
+            exit 1
+          fi
+          if echo "${SIGN_INFO}" | grep -qi "CN=Android Debug"; then
+            echo "::error::Refusing to publish APK signed with Android Debug certificate."
+            exit 1
+          fi
+          ACTUAL_CERT_SHA256=$(echo "${SIGN_INFO}" | grep -i "certificate SHA-256 digest:" | head -n 1 | sed -E 's/.*digest:[[:space:]]*//I' | tr -d ':\r\n ' | tr 'A-F' 'a-f')
+          if [[ "${ACTUAL_CERT_SHA256}" != "${EXPECTED_CERT_SHA256}" ]]; then
+            echo "::error::APK signing certificate SHA-256 mismatch (got '${ACTUAL_CERT_SHA256}', expected '${EXPECTED_CERT_SHA256}')."
+            exit 1
+          fi
+          echo "Verified permanent release certificate SHA-256: ${ACTUAL_CERT_SHA256}"
+
+          RELEASE_DIR="${RUNNER_TEMP}/release_assets"
+          mkdir -p "${RELEASE_DIR}"
+          APK_NAME="CampusStay-v${VERSION_NAME}.apk"
+          cp "${RAW_APK}" "${RELEASE_DIR}/${APK_NAME}"
+
+          (
+            cd "${RELEASE_DIR}"
+            sha256sum "${APK_NAME}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          python3 -c 'import json, sys; payload = {"applicationId": sys.argv[2], "versionName": sys.argv[3], "versionCode": int(sys.argv[4]), "tagName": f"v{sys.argv[3]}", "apkFileName": sys.argv[5], "checksumFileName": "SHA256SUMS.txt"}; fh = open(sys.argv[1], "w", encoding="utf-8"); json.dump(payload, fh, indent=2); fh.write("\n"); fh.close()' "${RELEASE_DIR}/release-metadata.json" "${APP_ID}" "${VERSION_NAME}" "${BUILD_NUMBER}" "${APK_NAME}"
+
+          python3 -m json.tool "${RELEASE_DIR}/release-metadata.json" > /dev/null
+
+          echo "RELEASE_APK_PATH=${RELEASE_DIR}/${APK_NAME}" >> "$GITHUB_ENV"
+          echo "RELEASE_CHECKSUM_PATH=${RELEASE_DIR}/SHA256SUMS.txt" >> "$GITHUB_ENV"
+          echo "RELEASE_METADATA_PATH=${RELEASE_DIR}/release-metadata.json" >> "$GITHUB_ENV"
+
+      - name: Cleanup Temporary Keystore Material
+        if: always()
+        shell: bash
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/campusstay-release.jks"
+          if [[ -f "${KEYSTORE_FILE}" ]]; then
+            shred -u "${KEYSTORE_FILE}" 2>/dev/null || rm -f "${KEYSTORE_FILE}"
+          fi
+          echo "KEYSTORE_PATH=" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          name: "CampusStay v${{ steps.version.outputs.version_name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## CampusStay Android Release v${{ steps.version.outputs.version_name }}
+
+            - **Application ID:** `com.campusstay.app`
+            - **Version Name:** `${{ steps.version.outputs.version_name }}`
+            - **Android Build Number:** `${{ steps.version.outputs.build_number }}`
+            - **Download:** Install `CampusStay-v${{ steps.version.outputs.version_name }}.apk`
+
+            ### Verify SHA-256 Checksum
+            Download both `CampusStay-v${{ steps.version.outputs.version_name }}.apk` and `SHA256SUMS.txt`, then run:
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+          files: |
+            ${{ env.RELEASE_APK_PATH }}
+            ${{ env.RELEASE_CHECKSUM_PATH }}
+            ${{ env.RELEASE_METADATA_PATH }}

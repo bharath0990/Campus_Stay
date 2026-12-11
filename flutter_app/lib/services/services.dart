@@ -1339,7 +1339,7 @@ class PaymentService {
           .select()
           .eq('booking_id', booking.id)
           .neq('status', 'Paid')
-          .order('created_at', {ascending: false})
+          .order('created_at', ascending: false)
           .limit(1)
           .maybeSingle();
 
@@ -1478,29 +1478,62 @@ class PaymentService {
   }
 
   // Automated Rent Collection Trigger (Cryptographically Certified)
-  Future<bool> triggerRazorpayPayment(String bookingId, int amount, String studentId, {String? invoiceId}) async {
-    // 1. Create secure order via server
-    final order = await createRazorpayOrder(bookingId: bookingId, invoiceId: invoiceId, amount: amount);
-    if (order == null || order['orderId'] == null) {
-      debugPrint("triggerRazorpayPayment: Server-side order creation failed.");
+  Future<bool> triggerRazorpayPayment(
+    String bookingId,
+    int amount,
+    String studentId, {
+    String? invoiceId,
+    String? razorpayPaymentId,
+    String? razorpaySignature,
+  }) async {
+    // 1. Create secure order via server (server computes trusted payable amount)
+    final order = await createRazorpayOrder(bookingId: bookingId, invoiceId: invoiceId);
+    final String? orderId = order?['orderId']?.toString();
+    final String? attemptId = order?['attemptId']?.toString();
+    final String? reservationToken = order?['reservationToken']?.toString();
+    final String? resolvedInvoiceId = (invoiceId ?? order?['invoiceId'])?.toString();
+    final int? trustedAmountPaise = order?['amountPaise'] is int
+        ? order!['amountPaise'] as int
+        : int.tryParse(order?['amountPaise']?.toString() ?? '');
+
+    if (order == null ||
+        orderId == null ||
+        orderId.isEmpty ||
+        attemptId == null ||
+        attemptId.isEmpty ||
+        reservationToken == null ||
+        reservationToken.isEmpty ||
+        resolvedInvoiceId == null ||
+        resolvedInvoiceId.isEmpty ||
+        trustedAmountPaise == null ||
+        trustedAmountPaise <= 0) {
+      debugPrint("triggerRazorpayPayment: Invalid or incomplete server order reservation.");
       return false;
     }
-    final orderId = order['orderId'];
-    final transactionId = 'pay_${DateTime.now().millisecondsSinceEpoch}';
 
-    // 2. Verify payment on server
+    // Fail closed if real Razorpay checkout payment ID / HMAC signature are absent
+    if (razorpayPaymentId == null ||
+        razorpayPaymentId.isEmpty ||
+        razorpaySignature == null ||
+        razorpaySignature.isEmpty) {
+      debugPrint("triggerRazorpayPayment: Missing Razorpay gateway payment ID or signature. Failing closed.");
+      return false;
+    }
+
+    // 2. Verify payment on server using server-issued reservation & cryptographic signature
     final verified = await verifyPaymentSignature(
       bookingId: bookingId,
-      invoiceId: invoiceId ?? order['invoiceId'],
+      invoiceId: resolvedInvoiceId,
+      attemptId: attemptId,
+      reservationToken: reservationToken,
       razorpayOrderId: orderId,
-      razorpayPaymentId: transactionId,
-      razorpaySignature: 'sig_${DateTime.now().millisecondsSinceEpoch}',
-      amount: amount,
+      razorpayPaymentId: razorpayPaymentId,
+      razorpaySignature: razorpaySignature,
     );
 
     if (verified) return true;
 
-    debugPrint("triggerRazorpayPayment: Server payment verification failed. Direct client forgery rejected.");
+    debugPrint("triggerRazorpayPayment: Server payment verification failed. Failing closed.");
     return false;
   }
 

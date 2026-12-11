@@ -295,7 +295,7 @@ class MockSupabaseService extends SupabaseService {
   }
 
   @override
-  Future<String> uploadRoomImage(String fileName, List<int> bytes) async {
+  Future<String> uploadRoomImage(String fileName, List<int> bytes, {String? ownerId}) async {
     return 'https://api.dicebear.com/7.x/adventurer/png?seed=$fileName';
   }
 
@@ -590,7 +590,14 @@ class MockPaymentService extends PaymentService {
   }
 
   @override
-  Future<bool> triggerRazorpayPayment(String bookingId, int amount, String studentId) async {
+  Future<bool> triggerRazorpayPayment(
+    String bookingId,
+    int amount,
+    String studentId, {
+    String? invoiceId,
+    String? razorpayPaymentId,
+    String? razorpaySignature,
+  }) async {
     return true;
   }
 }
@@ -685,6 +692,24 @@ void main() {
         'dev.flutter.pigeon.file_selector_windows.FileSelectorApi.showFileChooser',
         (ByteData? message) async {
           return codec.encodeMessage(<Object?>[mockPathsList]);
+        },
+      );
+
+      // file_selector_windows >= 0.9.3+5 uses Pigeon FileSelectorApi.showOpenDialog returning FileDialogResult (type tag 131)
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMessageHandler(
+        'dev.flutter.pigeon.file_selector_windows.FileSelectorApi.showOpenDialog',
+        (ByteData? message) async {
+          final WriteBuffer buffer = WriteBuffer();
+          const StandardMessageCodec().writeValue(buffer, <Object?>[mockPathsList, null]);
+          final ByteData payload = buffer.done();
+          final WriteBuffer reply = WriteBuffer();
+          reply.putUint8(12); // StandardMessageCodec List tag
+          reply.putUint8(1); // 1 element: FileDialogResult
+          reply.putUint8(131); // _PigeonCodec FileDialogResult tag
+          reply.putUint8List(
+            payload.buffer.asUint8List(payload.offsetInBytes, payload.lengthInBytes),
+          );
+          return reply.done();
         },
       );
 

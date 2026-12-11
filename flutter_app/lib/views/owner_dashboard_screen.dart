@@ -13,6 +13,7 @@ import 'camera_scan_overlay.dart';
 import 'chats_list_screen.dart';
 import 'chat_room_screen.dart';
 import 'blocked_screen.dart';
+import 'app_updates_section.dart';
 
 class OwnerDashboardScreen extends StatefulWidget {
   final String userId;
@@ -81,6 +82,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final db = Provider.of<SupabaseService>(context, listen: false);
       _setupNotificationsListener(db, widget.userId);
+      runOptionalStartupUpdateCheck(context);
     });
   }
 
@@ -178,8 +180,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
               try {
                 final bytes = await image.readAsBytes();
-                final fileName = 'rooms/${widget.currentUser.uid}/${DateTime.now().millisecondsSinceEpoch}_${image.name}';
-                final url = await db.uploadRoomImage(fileName, bytes, ownerId: widget.currentUser.uid);
+                final fileName = 'rooms/${widget.userId}/${DateTime.now().millisecondsSinceEpoch}_${image.name}';
+                final url = await db.uploadRoomImage(fileName, bytes, ownerId: widget.userId);
                 setStateDialog(() {
                   uploadedImageUrl = url;
                   isUploadingImage = false;
@@ -2131,6 +2133,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                   : const Text('Save Profile Updates', style: TextStyle(fontWeight: FontWeight.bold)),
             ),
           ),
+          const SizedBox(height: 24),
+          const AppUpdatesSection(),
           const SizedBox(height: 24),
           SizedBox(
             width: double.infinity,

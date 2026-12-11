@@ -21,6 +21,7 @@ import 'razorpay_checkout_sheet.dart';
 import 'camera_scan_overlay.dart';
 import 'chats_list_screen.dart';
 import 'blocked_screen.dart';
+import 'app_updates_section.dart';
 
 class StudentHomeScreen extends StatefulWidget {
   final CSUser user;
@@ -110,6 +111,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final db = Provider.of<SupabaseService>(context, listen: false);
       _setupNotificationsListener(db, _currentUser.uid);
+      runOptionalStartupUpdateCheck(context);
     });
   }
 
@@ -1398,6 +1400,9 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
             ),
           ),
           const SizedBox(height: 32),
+
+          const AppUpdatesSection(),
+          const SizedBox(height: 24),
 
           SizedBox(
             width: double.infinity,
