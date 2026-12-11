@@ -1,6 +1,51 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../App';
 
+function SecureDocThumbnail({ docPath, alt, onPreview, label }) {
+  const [signedUrl, setSignedUrl] = useState(docPath);
+
+  useEffect(() => {
+    let isMounted = true;
+    async function resolveUrl() {
+      if (!docPath) return;
+      if (docPath.startsWith('http') || docPath.startsWith('data:')) {
+        setSignedUrl(docPath);
+      } else {
+        try {
+          const { data, error } = await supabase.storage
+            .from('verification-documents')
+            .createSignedUrl(docPath, 300);
+          if (!error && data?.signedUrl && isMounted) {
+            setSignedUrl(data.signedUrl);
+          }
+        } catch (e) {
+          console.error('Error fetching signed document URL:', e);
+        }
+      }
+    }
+    resolveUrl();
+    return () => { isMounted = false; };
+  }, [docPath]);
+
+  return (
+    <div style={{ background: '#ffffff', padding: '8px', borderRadius: '8px', border: '1px solid var(--border-glass)' }}>
+      <img 
+        src={signedUrl} 
+        alt={alt} 
+        onClick={() => onPreview(signedUrl)}
+        onError={(e) => { e.target.src = 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=500&q=80'; }}
+        style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '6px', cursor: 'pointer', marginBottom: '6px' }} 
+      />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold' }}>{label}</span>
+        {signedUrl && signedUrl.startsWith('http') && (
+          <a href={signedUrl} target="_blank" rel="noreferrer" style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 'bold', textDecoration: 'none' }}>Full ↗</a>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -588,16 +633,13 @@ export default function UserManagement() {
                   </h5>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
                     {selectedUser.verification_docs.slice(0, 2).map((docUrl, idx) => (
-                      <div key={idx} style={{ background: '#ffffff', padding: '8px', borderRadius: '8px', border: '1px solid var(--border-glass)' }}>
-                        <img 
-                          src={docUrl} 
-                          alt={`Personal ID #${idx + 1}`} 
-                          onClick={() => setPreviewImage(docUrl)}
-                          onError={(e) => { e.target.src = 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=500&q=80'; }}
-                          style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '6px', cursor: 'pointer', marginBottom: '6px' }} 
-                        />
-                        <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold' }}>Personal ID {idx === 0 ? 'Front' : 'Back'}</span>
-                      </div>
+                      <SecureDocThumbnail 
+                        key={idx}
+                        docPath={docUrl} 
+                        alt={`Personal ID #${idx + 1}`} 
+                        onPreview={setPreviewImage}
+                        label={`Personal ID ${idx === 0 ? 'Front' : 'Back'}`}
+                      />
                     ))}
                   </div>
                 </div>
@@ -609,16 +651,13 @@ export default function UserManagement() {
                   </h5>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
                     {(selectedUser.verification_docs.length > 2 ? selectedUser.verification_docs.slice(2) : selectedUser.verification_docs.slice(0, 2)).map((docUrl, idx) => (
-                      <div key={idx} style={{ background: '#ffffff', padding: '8px', borderRadius: '8px', border: '1px solid var(--border-glass)' }}>
-                        <img 
-                          src={docUrl} 
-                          alt={`Property Deed #${idx + 1}`} 
-                          onClick={() => setPreviewImage(docUrl)}
-                          onError={(e) => { e.target.src = 'https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=500&q=80'; }}
-                          style={{ width: '100%', height: '120px', objectFit: 'cover', borderRadius: '6px', cursor: 'pointer', marginBottom: '6px' }} 
-                        />
-                        <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold' }}>Property Document #{idx + 1}</span>
-                      </div>
+                      <SecureDocThumbnail 
+                        key={idx}
+                        docPath={docUrl} 
+                        alt={`Property Deed #${idx + 1}`} 
+                        onPreview={setPreviewImage}
+                        label={`Property Document #${idx + 1}`}
+                      />
                     ))}
                   </div>
                 </div>
@@ -627,19 +666,13 @@ export default function UserManagement() {
               /* STUDENT VERIFICATION DOCUMENT VIEW */
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '24px' }}>
                 {selectedUser.verification_docs.map((docUrl, idx) => (
-                  <div key={idx} style={{ background: '#f8fafc', padding: '12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-glass)' }}>
-                    <img 
-                      src={docUrl} 
-                      alt={`Doc #${idx + 1}`} 
-                      onClick={() => setPreviewImage(docUrl)}
-                      onError={(e) => { e.target.src = 'https://images.unsplash.com/photo-1554224155-8d04cb21cd6c?auto=format&fit=crop&w=500&q=80'; }}
-                      style={{ width: '100%', height: '130px', objectFit: 'cover', borderRadius: '8px', cursor: 'pointer', marginBottom: '10px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }} 
-                    />
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: '600' }}>Student ID #{idx + 1}</span>
-                      <a href={docUrl} target="_blank" rel="noreferrer" style={{ fontSize: '12px', color: 'var(--primary)', fontWeight: 'bold', textDecoration: 'none' }}>View Full ↗</a>
-                    </div>
-                  </div>
+                  <SecureDocThumbnail 
+                    key={idx}
+                    docPath={docUrl} 
+                    alt={`Student ID #${idx + 1}`} 
+                    onPreview={setPreviewImage}
+                    label={`Student ID #${idx + 1}`}
+                  />
                 ))}
               </div>
             )}

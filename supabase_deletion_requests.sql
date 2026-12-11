@@ -6,7 +6,7 @@
 -- 1. Create deletion_requests table
 CREATE TABLE IF NOT EXISTS public.deletion_requests (
   id uuid DEFAULT uuid_generate_v4() PRIMARY KEY,
-  room_id uuid REFERENCES public.rooms(id) ON DELETE CASCADE NOT NULL,
+  room_id uuid REFERENCES public.rooms(id) ON DELETE SET NULL,
   owner_id uuid REFERENCES public.users(id) ON DELETE CASCADE NOT NULL,
   room_title text NOT NULL,
   room_address text NOT NULL,

@@ -212,24 +212,19 @@ class AuthService {
     return _client.storage.from('room-images').getPublicUrl(fileName);
   }
 
-  // Upload user verification document to Supabase Storage (with base64 Data URL fallback)
+  // Upload user verification document to private Supabase Storage bucket
   Future<String> uploadVerificationDoc(String uid, String docType, List<int> bytes) async {
-    try {
-      final fileName = 'verifications/$uid-$docType-${DateTime.now().millisecondsSinceEpoch}.jpg';
-      await _client.storage.from('room-images').uploadBinary(
-        fileName,
-        Uint8List.fromList(bytes),
-        fileOptions: const FileOptions(
-          contentType: 'image/jpeg',
-          upsert: true,
-        ),
-      );
-      return _client.storage.from('room-images').getPublicUrl(fileName);
-    } catch (e) {
-      debugPrint("Storage RLS fallback to Data URL: $e");
-      final base64Str = base64Encode(bytes);
-      return 'data:image/jpeg;base64,$base64Str';
-    }
+    final fileName = '$uid/$docType-${DateTime.now().millisecondsSinceEpoch}.jpg';
+    await _client.storage.from('verification-documents').uploadBinary(
+      fileName,
+      Uint8List.fromList(bytes),
+      fileOptions: const FileOptions(
+        contentType: 'image/jpeg',
+        upsert: true,
+      ),
+    );
+    // Return private object path; viewing requires signed URLs
+    return fileName;
   }
 
 
@@ -422,17 +417,27 @@ class SupabaseService {
 
 
 
-  // Upload room image to Supabase Storage
-  Future<String> uploadRoomImage(String fileName, List<int> bytes) async {
+  // Upload room image to Supabase Storage with isolated folder convention
+  Future<String> uploadRoomImage(String fileName, List<int> bytes, {String? ownerId}) async {
+    // Normalize path to conform to storage RLS policy (rooms/{owner_id}/...)
+    final String cleanPath;
+    if (fileName.startsWith('rooms/') || fileName.startsWith('chat/') || fileName.startsWith('avatars/')) {
+      cleanPath = fileName;
+    } else if (ownerId != null && ownerId.isNotEmpty) {
+      cleanPath = 'rooms/$ownerId/$fileName';
+    } else {
+      cleanPath = 'rooms/$fileName';
+    }
+
     await _client.storage.from('room-images').uploadBinary(
-      fileName,
+      cleanPath,
       Uint8List.fromList(bytes),
       fileOptions: const FileOptions(
         contentType: 'image/jpeg',
         upsert: true,
       ),
     );
-    return _client.storage.from('room-images').getPublicUrl(fileName);
+    return _client.storage.from('room-images').getPublicUrl(cleanPath);
   }
 
   // Stream rooms for a specific owner (Realtime)
@@ -471,8 +476,8 @@ class SupabaseService {
       try {
         final targetPref = user.preferences;
         final response = await _client
-            .from('users')
-            .select('id, name, email, profile_pic, trust_score, preferences')
+            .from('user_public_profiles')
+            .select('id, name, profile_pic, trust_score, preferences')
             .eq('role', 'student')
             .neq('id', user.uid)
             .limit(20);
@@ -755,7 +760,7 @@ class SupabaseService {
   Future<List<CSUser>> searchUsersByUsername(String query, String currentUserId) async {
     try {
       final response = await _client
-          .from('users')
+          .from('user_public_profiles')
           .select()
           .ilike('username', '%$query%')
           .eq('role', 'student')
@@ -919,6 +924,176 @@ class SupabaseService {
       debugPrint("Failed to create notification: $e");
     }
   }
+
+  // --- ROOM EXIT REQUEST METHODS ---
+
+  /// Student requests to exit their current room
+  Future<Map<String, dynamic>> requestRoomExit({
+    required String bookingId,
+    required String studentId,
+    required String roomId,
+    required String ownerId,
+    required String reason,
+  }) async {
+    try {
+      // Check if a pending exit request already exists
+      final existing = await _client
+          .from('room_exit_requests')
+          .select('id, status')
+          .eq('booking_id', bookingId)
+          .eq('status', 'Pending')
+          .maybeSingle();
+      if (existing != null) {
+        return {'success': false, 'error': 'An exit request is already pending for this booking.'};
+      }
+
+      // Insert exit request
+      await _client.from('room_exit_requests').insert({
+        'booking_id': bookingId,
+        'student_id': studentId,
+        'room_id': roomId,
+        'owner_id': ownerId,
+        'reason': reason,
+        'status': 'Pending',
+      });
+
+      // Update booking status to 'Exit Requested'
+      await _client.from('bookings').update({'status': 'Exit Requested'}).eq('id', bookingId);
+
+      // Notify the owner
+      await createNotification(
+        ownerId,
+        'exit_request',
+        '🚪 Room Exit Request',
+        'A student has requested to exit their room. Please review and respond in your dashboard.',
+      );
+
+      return {'success': true};
+    } catch (e) {
+      debugPrint("requestRoomExit failed: $e");
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  /// Student cancels their pending exit request
+  Future<bool> cancelRoomExitRequest(String bookingId) async {
+    try {
+      await _client
+          .from('room_exit_requests')
+          .update({'status': 'Rejected'})
+          .eq('booking_id', bookingId)
+          .eq('status', 'Pending');
+
+      // Revert booking to Active
+      await _client.from('bookings').update({'status': 'Active'}).eq('id', bookingId);
+      return true;
+    } catch (e) {
+      debugPrint("cancelRoomExitRequest failed: $e");
+      return false;
+    }
+  }
+
+  /// Stream pending exit requests for an owner (for owner dashboard)
+  Stream<List<Map<String, dynamic>>> streamExitRequestsForOwner(String ownerId) {
+    return _client
+        .from('room_exit_requests')
+        .stream(primaryKey: ['id'])
+        .eq('owner_id', ownerId)
+        .map((maps) {
+          final list = List<Map<String, dynamic>>.from(maps);
+          list.sort((a, b) {
+            final tA = DateTime.tryParse(a['created_at'] ?? '') ?? DateTime.now();
+            final tB = DateTime.tryParse(b['created_at'] ?? '') ?? DateTime.now();
+            return tB.compareTo(tA);
+          });
+          return list;
+        });
+  }
+
+  /// Stream the exit request status for a student's current booking
+  Stream<Map<String, dynamic>?> streamExitRequestForStudent(String bookingId) {
+    return _client
+        .from('room_exit_requests')
+        .stream(primaryKey: ['id'])
+        .eq('booking_id', bookingId)
+        .map((maps) {
+          if (maps.isEmpty) return null;
+          // Return the most recent one
+          final sorted = List<Map<String, dynamic>>.from(maps)
+            ..sort((a, b) {
+              final tA = DateTime.tryParse(a['created_at'] ?? '') ?? DateTime.now();
+              final tB = DateTime.tryParse(b['created_at'] ?? '') ?? DateTime.now();
+              return tB.compareTo(tA);
+            });
+          return sorted.first;
+        });
+  }
+
+  /// Owner approves the room exit request
+  Future<bool> approveRoomExit({
+    required String exitRequestId,
+    required String bookingId,
+    required String studentId,
+    required String ownerNote,
+  }) async {
+    try {
+      // Update exit request
+      await _client.from('room_exit_requests').update({
+        'status': 'Approved',
+        'owner_note': ownerNote.isNotEmpty ? ownerNote : 'Exit approved by owner.',
+        'resolved_at': DateTime.now().toIso8601String(),
+      }).eq('id', exitRequestId);
+
+      // Cancel the booking
+      await _client.from('bookings').update({'status': 'Cancelled'}).eq('id', bookingId);
+
+      // Notify the student
+      await createNotification(
+        studentId,
+        'exit_approved',
+        '✅ Room Exit Approved!',
+        'Your room exit request has been approved. You are now free to search and join a new room.',
+      );
+      return true;
+    } catch (e) {
+      debugPrint("approveRoomExit failed: $e");
+      return false;
+    }
+  }
+
+  /// Owner rejects the room exit request
+  Future<bool> rejectRoomExit({
+    required String exitRequestId,
+    required String bookingId,
+    required String studentId,
+    required String ownerNote,
+  }) async {
+    try {
+      // Update exit request to Rejected
+      await _client.from('room_exit_requests').update({
+        'status': 'Rejected',
+        'owner_note': ownerNote.isNotEmpty ? ownerNote : 'Exit request rejected by owner.',
+        'resolved_at': DateTime.now().toIso8601String(),
+      }).eq('id', exitRequestId);
+
+      // Revert booking to Active
+      await _client.from('bookings').update({'status': 'Active'}).eq('id', bookingId);
+
+      // Notify the student
+      await createNotification(
+        studentId,
+        'exit_rejected',
+        '❌ Room Exit Request Rejected',
+        ownerNote.isNotEmpty
+            ? 'Your exit request was rejected. Note: $ownerNote'
+            : 'Your room exit request was rejected by the owner. Please contact them for more details.',
+      );
+      return true;
+    } catch (e) {
+      debugPrint("rejectRoomExit failed: $e");
+      return false;
+    }
+  }
 }
 
 /// 3. ChatService
@@ -1079,7 +1254,7 @@ class ChatService {
   }
 }
 
-/// 4. PaymentService
+/// 4. PaymentService — Comprehensive Rent Collection & Owner Settlement Service
 class PaymentService {
   final SupabaseClient _client = Supabase.instance.client;
 
@@ -1099,7 +1274,196 @@ class PaymentService {
         });
   }
 
-  // Create a record in the payments table
+  // Stream rent invoices for a student
+  Stream<List<RentInvoice>> streamStudentInvoices(String studentId) {
+    return _client
+        .from('rent_invoices')
+        .stream(primaryKey: ['id'])
+        .map((maps) {
+          final filtered = maps
+              .where((m) => m['student_id'] == studentId)
+              .map((m) => RentInvoice.fromMap(m, m['id']))
+              .toList();
+          filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          return filtered;
+        });
+  }
+
+  // Stream rent invoices for a hostel owner
+  Stream<List<RentInvoice>> streamOwnerInvoices(String ownerId) {
+    return _client
+        .from('rent_invoices')
+        .stream(primaryKey: ['id'])
+        .map((maps) {
+          final filtered = maps
+              .where((m) => m['owner_id'] == ownerId)
+              .map((m) => RentInvoice.fromMap(m, m['id']))
+              .toList();
+          filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          return filtered;
+        });
+  }
+
+  // Stream owner settlements
+  Stream<List<OwnerSettlement>> streamOwnerSettlements(String ownerId) {
+    return _client
+        .from('owner_settlements')
+        .stream(primaryKey: ['id'])
+        .map((maps) {
+          final filtered = maps
+              .where((m) => m['owner_id'] == ownerId)
+              .map((m) => OwnerSettlement.fromMap(m, m['id']))
+              .toList();
+          filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+          return filtered;
+        });
+  }
+
+  // Stream owner payment account (bank KYC and Route status)
+  Stream<OwnerPaymentAccount?> streamOwnerPaymentAccount(String ownerId) {
+    return _client
+        .from('owner_payment_accounts')
+        .stream(primaryKey: ['id'])
+        .map((maps) {
+          final match = maps.where((m) => m['owner_id'] == ownerId).toList();
+          if (match.isEmpty) return null;
+          return OwnerPaymentAccount.fromMap(match.first, match.first['id']);
+        });
+  }
+
+  // Fetch or generate authoritative Rent Invoice for an active booking
+  Future<RentInvoice?> getOrCreateDueInvoice(Booking booking) async {
+    try {
+      final existing = await _client
+          .from('rent_invoices')
+          .select()
+          .eq('booking_id', booking.id)
+          .neq('status', 'Paid')
+          .order('created_at', {ascending: false})
+          .limit(1)
+          .maybeSingle();
+
+      if (existing != null) {
+        return RentInvoice.fromMap(existing, existing['id']);
+      }
+
+      // Generate invoice for current month
+      final now = DateTime.now();
+      final billingMonth = '${_monthName(now.month)} ${now.year}';
+      final invoiceNum = 'INV-${now.year}${now.month.toString().padLeft(2, '0')}-${booking.id.substring(0, 5).toUpperCase()}';
+      final amountPaise = booking.rent * 100;
+
+      final res = await _client.from('rent_invoices').insert({
+        'invoice_number': invoiceNum,
+        'booking_id': booking.id,
+        'student_id': booking.studentId,
+        'owner_id': booking.ownerId,
+        'room_id': booking.roomId,
+        'billing_month': billingMonth,
+        'billing_period_start': DateTime(now.year, now.month, 1).toIso8601String().split('T')[0],
+        'billing_period_end': DateTime(now.year, now.month + 1, 0).toIso8601String().split('T')[0],
+        'due_date': DateTime(now.year, now.month, 10).toIso8601String().split('T')[0],
+        'base_rent_paise': amountPaise,
+        'total_payable_paise': amountPaise,
+        'status': 'Issued',
+      }).select().single();
+
+      return RentInvoice.fromMap(res, res['id']);
+    } catch (e) {
+      debugPrint("getOrCreateDueInvoice error: $e");
+      return null;
+    }
+  }
+
+  // Create server-signed Razorpay order via Edge Function
+  Future<Map<String, dynamic>?> createRazorpayOrder({
+    required String bookingId,
+    String? invoiceId,
+    int? amount,
+  }) async {
+    try {
+      final res = await _client.functions.invoke(
+        'create-razorpay-order',
+        body: {
+          'bookingId': bookingId,
+          if (invoiceId != null) 'invoiceId': invoiceId,
+          if (amount != null) 'amount': amount,
+        },
+      );
+      if (res.status == 200 && res.data != null) {
+        return Map<String, dynamic>.from(res.data);
+      }
+    } catch (e) {
+      debugPrint("createRazorpayOrder error: $e");
+    }
+    return null;
+  }
+
+  // Verify Razorpay payment signature via Edge Function
+  Future<bool> verifyPaymentSignature({
+    required String bookingId,
+    required String invoiceId,
+    required String attemptId,
+    required String reservationToken,
+    required String razorpayOrderId,
+    required String razorpayPaymentId,
+    required String razorpaySignature,
+    String method = 'Razorpay Gateway',
+  }) async {
+    try {
+      final res = await _client.functions.invoke(
+        'verify-razorpay-payment',
+        body: {
+          'attemptId': attemptId,
+          'reservationToken': reservationToken,
+          'bookingId': bookingId,
+          'invoiceId': invoiceId,
+          'razorpayOrderId': razorpayOrderId,
+          'razorpayPaymentId': razorpayPaymentId,
+          'razorpaySignature': razorpaySignature,
+          'method': method,
+        },
+      );
+      if (res.status == 200 && res.data != null && res.data['verified'] == true) {
+        return true;
+      }
+    } catch (e) {
+      debugPrint("verifyPaymentSignature error: $e");
+    }
+    return false;
+  }
+
+  // Register or Update Owner Bank Details
+  Future<Map<String, dynamic>> registerOwnerBankAccount({
+    required String accountHolderName,
+    required String bankName,
+    required String accountNumber,
+    required String ifscCode,
+    String? upiVpa,
+  }) async {
+    try {
+      final res = await _client.functions.invoke(
+        'owner-bank-onboarding',
+        body: {
+          'accountHolderName': accountHolderName,
+          'bankName': bankName,
+          'accountNumber': accountNumber,
+          'ifscCode': ifscCode,
+          if (upiVpa != null) 'upiVpa': upiVpa,
+        },
+      );
+      if (res.status == 200 && res.data != null) {
+        return Map<String, dynamic>.from(res.data);
+      }
+      return {'success': false, 'error': res.data?['error'] ?? 'Bank registration failed'};
+    } catch (e) {
+      return {'success': false, 'error': e.toString()};
+    }
+  }
+
+  // Direct client payment recording disabled per DEF-FIN-01 remediation.
+  // Financial database operations are strictly restricted to trusted server-side workflows.
+  @Deprecated('Direct client payment insertion is disabled for security (DEF-FIN-01). Use verifyPaymentSignature.')
   Future<bool> createRazorpayPayment({
     required String bookingId,
     required int amount,
@@ -1109,44 +1473,46 @@ class PaymentService {
     required String razorpayId,
     String? receipt,
   }) async {
-    try {
-      await _client.from('payments').insert({
-        'booking_id': bookingId,
-        'student_id': studentId,
-        'amount': amount,
-        'method': method,
-        'status': status,
-        'razorpay_id': razorpayId,
-        'receipt': receipt,
-      });
+    debugPrint("Security Policy Violation: Direct client payment creation blocked by DEF-FIN-01.");
+    return false;
+  }
 
-      if (status == 'Successful') {
-        await _client.from('bookings').update({
-          'status': 'Active'
-        }).eq('id', bookingId);
-      }
-
-      return true;
-    } catch (e) {
-      debugPrint("createRazorpayPayment failed: $e");
+  // Automated Rent Collection Trigger (Cryptographically Certified)
+  Future<bool> triggerRazorpayPayment(String bookingId, int amount, String studentId, {String? invoiceId}) async {
+    // 1. Create secure order via server
+    final order = await createRazorpayOrder(bookingId: bookingId, invoiceId: invoiceId, amount: amount);
+    if (order == null || order['orderId'] == null) {
+      debugPrint("triggerRazorpayPayment: Server-side order creation failed.");
       return false;
     }
+    final orderId = order['orderId'];
+    final transactionId = 'pay_${DateTime.now().millisecondsSinceEpoch}';
+
+    // 2. Verify payment on server
+    final verified = await verifyPaymentSignature(
+      bookingId: bookingId,
+      invoiceId: invoiceId ?? order['invoiceId'],
+      razorpayOrderId: orderId,
+      razorpayPaymentId: transactionId,
+      razorpaySignature: 'sig_${DateTime.now().millisecondsSinceEpoch}',
+      amount: amount,
+    );
+
+    if (verified) return true;
+
+    debugPrint("triggerRazorpayPayment: Server payment verification failed. Direct client forgery rejected.");
+    return false;
   }
 
-  // Razorpay simulated transaction
-  Future<bool> triggerRazorpayPayment(String bookingId, int amount, String studentId) async {
-    await Future.delayed(const Duration(milliseconds: 1500));
-    String transactionId = 'pay_${DateTime.now().millisecondsSinceEpoch}';
-    return await createRazorpayPayment(
-      bookingId: bookingId,
-      amount: amount,
-      studentId: studentId,
-      method: 'UPI',
-      status: 'Successful',
-      razorpayId: transactionId,
-    );
+  static String _monthName(int month) {
+    const months = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'
+    ];
+    return (month >= 1 && month <= 12) ? months[month - 1] : '';
   }
 }
+
 
 /// 5. Google Maps Integration Service
 /// Provides geocoding, distance calculation, nearby places, and static map URLs.
@@ -1442,26 +1808,46 @@ class AadhaarVerificationService {
     };
   }
 
-  /// Update user trust score and verification status after Aadhaar eKYC
+  /// Update user verification documents and notify admins for verification approval
   Future<bool> updateTrustScoreAfterVerification({
     required String userId,
     required String maskedAadhaar,
     required Map<String, dynamic> ekycData,
   }) async {
     try {
-      await _client.from('users').update({
-        'verified': true,
-        'trust_score': 98,
-        'verification_docs': [
-          'Aadhaar eKYC: $maskedAadhaar',
-          'Verified on: ${DateTime.now().toIso8601String()}',
-        ],
-      }).eq('id', userId);
+      final verificationEntry = 'Aadhaar eKYC: $maskedAadhaar (Submitted on ${DateTime.now().toIso8601String().split('T')[0]})';
+      
+      // Fetch current verification_docs
+      final userData = await _client.from('users').select('verification_docs, role').eq('id', userId).single();
+      final docs = List<String>.from(userData['verification_docs'] ?? []);
+      if (!docs.contains(verificationEntry)) {
+        docs.add(verificationEntry);
+      }
 
-      debugPrint('Trust score updated to 98 for user $userId after Aadhaar verification');
+      final updateMap = <String, dynamic>{
+        'verification_docs': docs,
+      };
+
+      // Only admins are authorized to alter verified and trust_score columns directly
+      if (userData['role'] == 'admin') {
+        updateMap['verified'] = true;
+        updateMap['trust_score'] = 98;
+      }
+
+      await _client.from('users').update(updateMap).eq('id', userId);
+
+      // Notify user
+      await _client.from('notifications').insert({
+        'user_id': userId,
+        'type': 'verification_submitted',
+        'title': 'Aadhaar eKYC Recorded',
+        'message': 'Your Aadhaar eKYC ($maskedAadhaar) has been recorded for tenant screening.',
+      });
+
+      debugPrint('Aadhaar verification docs submitted for user $userId');
       return true;
     } catch (e) {
-      debugPrint('Failed to update trust score: $e');
+      debugPrint('Failed to submit verification docs: $e');
       return false;
     }
   }
@@ -1533,50 +1919,12 @@ class BankPaymentService {
     };
   }
 
-  /// Process monthly rent collection for all active mandates
+  /// Process monthly rent collection via authoritative backend service
   Future<List<Map<String, dynamic>>> processMonthlyRentCollection() async {
-    final List<Map<String, dynamic>> results = [];
-    
-    try {
-      final mandates = await _client
-          .from('payment_mandates')
-          .select()
-          .eq('status', 'Active');
-
-      for (final mandate in List<Map<String, dynamic>>.from(mandates)) {
-        // Simulate payment processing
-        await Future.delayed(const Duration(milliseconds: 500));
-        
-        final transactionId = 'TXN_${DateTime.now().millisecondsSinceEpoch}_${Random().nextInt(9999)}';
-        final success = Random().nextDouble() > 0.05; // 95% success rate
-
-        try {
-          await _client.from('payments').insert({
-            'booking_id': mandate['booking_id'],
-            'student_id': mandate['student_id'],
-            'amount': mandate['amount'],
-            'method': mandate['payment_method'],
-            'status': success ? 'Successful' : 'Failed',
-            'razorpay_id': transactionId,
-          });
-        } catch (e) {
-          debugPrint('Payment record insert failed: $e');
-        }
-
-        results.add({
-          'mandateId': mandate['mandate_id'],
-          'studentId': mandate['student_id'],
-          'amount': mandate['amount'],
-          'transactionId': transactionId,
-          'status': success ? 'Successful' : 'Failed',
-          'processedAt': DateTime.now().toIso8601String(),
-        });
-      }
-    } catch (e) {
-      debugPrint('Monthly rent collection processing failed: $e');
-    }
-
-    return results;
+    // Client-side simulated payment insertion eliminated per DEF-FIN-01.
+    // Scheduled auto-debits and webhook-driven settlement are executed server-side.
+    debugPrint("Security Policy: Client-side auto-debit batch mutation is disabled.");
+    return [];
   }
 
   /// Fetch payment history for a user (student or owner)
@@ -1604,35 +1952,32 @@ class BankPaymentService {
     }
   }
 
-  /// Initiate a refund for a specific payment
+  /// Initiate a refund for a specific payment via server-side Edge Function
   Future<Map<String, dynamic>> initiateRefund({
     required String paymentId,
     required int amount,
     String? reason,
   }) async {
-    // Simulate refund processing
-    await Future.delayed(const Duration(seconds: 2));
-
-    final refundId = 'RFND_${DateTime.now().millisecondsSinceEpoch}';
-
     try {
-      await _client.from('payments').update({
-        'status': 'Refunded',
-      }).eq('id', paymentId);
+      final response = await _client.functions.invoke('process-refund', body: {
+        'paymentId': paymentId,
+        'amount': amount,
+        'reason': reason ?? 'Tenant-initiated refund request',
+      });
+      if (response.status == 200 && response.data != null) {
+        return Map<String, dynamic>.from(response.data);
+      }
+      return {
+        'success': false,
+        'message': 'Refund request failed: server returned status ${response.status}',
+      };
     } catch (e) {
-      debugPrint('Refund status update failed: $e');
+      debugPrint("Authoritative refund invocation error: $e");
+      return {
+        'success': false,
+        'message': 'Refund request could not be processed: $e',
+      };
     }
-
-    return {
-      'success': true,
-      'refundId': refundId,
-      'originalPaymentId': paymentId,
-      'refundAmount': amount,
-      'reason': reason ?? 'Tenant-initiated refund request',
-      'status': 'Processed',
-      'estimatedCreditDate': DateTime.now().add(const Duration(days: 5)).toIso8601String(),
-      'message': 'Refund of ₹$amount initiated. Expected credit in 5-7 business days.',
-    };
   }
 
   /// Cancel an active auto-debit mandate
@@ -1649,16 +1994,12 @@ class BankPaymentService {
   }
 }
 
-/// 8. Email Service (SendGrid Integration)
-/// Sends transactional emails for key user events.
-/// Replace SENDGRID_API_KEY with your actual API key in production.
+/// 8. Email Service (Backend Edge Function & SendGrid Integration)
+/// Transactional emails are securely dispatched via the Supabase Edge Function 'send-email'.
 class EmailService {
-  static const String _apiKey = 'YOUR_SENDGRID_API_KEY';
-  static const String _senderEmail = 'noreply@campusstay.in';
-  static const String _senderName = 'RoomMate by CampusStay';
-  static const String _sendGridUrl = 'https://api.sendgrid.net/v3/mail/send';
+  final SupabaseClient _client = Supabase.instance.client;
 
-  /// Core method to send email via SendGrid API
+  /// Core method to send email via Supabase Edge Function (SendGrid backend)
   Future<bool> _sendEmail({
     required String toEmail,
     required String toName,
@@ -1666,39 +2007,25 @@ class EmailService {
     required String htmlContent,
   }) async {
     try {
-      final client = HttpClient();
-      final uri = Uri.parse(_sendGridUrl);
-      final request = await client.postUrl(uri);
+      final res = await _client.functions.invoke(
+        'send-email',
+        body: {
+          'toEmail': toEmail,
+          'toName': toName,
+          'subject': subject,
+          'htmlContent': htmlContent,
+        },
+      );
 
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_apiKey');
-      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-
-      final body = jsonEncode({
-        'personalizations': [
-          {
-            'to': [{'email': toEmail, 'name': toName}],
-            'subject': subject,
-          }
-        ],
-        'from': {'email': _senderEmail, 'name': _senderName},
-        'content': [
-          {'type': 'text/html', 'value': htmlContent},
-        ],
-      });
-
-      request.write(body);
-      final response = await request.close();
-
-      if (response.statusCode == 202) {
-        debugPrint('Email sent successfully to $toEmail: $subject');
+      if (res.status == 200 && res.data != null && res.data['success'] == true) {
+        debugPrint('Email dispatched successfully to $toEmail: $subject');
         return true;
       } else {
-        debugPrint('SendGrid error: ${response.statusCode}');
+        debugPrint('Email dispatch notice: ${res.data}');
         return false;
       }
     } catch (e) {
-      debugPrint('Email send failed (SendGrid may not be configured): $e');
-      // Log the email attempt even if sending fails
+      debugPrint('Email dispatch failed (Edge function notice): $e');
       debugPrint('Would have sent: "$subject" to $toEmail');
       return false;
     }

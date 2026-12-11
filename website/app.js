@@ -336,6 +336,139 @@ if (simulatePayBtn) {
   });
 }
 
+// -------------------------------------------------------------
+// 4.1 NPCI DYNAMIC UPI DEEP LINK & QR SETTLEMENT UTILITY (WEB)
+// -------------------------------------------------------------
+function showWebUpiModal({ amount, note = 'CampusStay Expense Split', payeeName = 'CampusStay Co-Living', payeeUpi = 'campusstay.settle@okhdfcbank', expenseId = null, onSettled = null }) {
+  const numericAmount = parseFloat(amount) || 0;
+  if (numericAmount <= 0) {
+    alert("Amount must be greater than 0");
+    return;
+  }
+
+  const encodedPayee = encodeURIComponent(payeeName);
+  const encodedNote = encodeURIComponent(note);
+  const upiUri = `upi://pay?pa=${encodeURIComponent(payeeUpi)}&pn=${encodedPayee}&am=${numericAmount.toFixed(2)}&cu=INR&tn=${encodedNote}`;
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(upiUri)}`;
+
+  const modal = document.createElement('div');
+  modal.className = 'upi-settle-modal-overlay';
+  modal.style.position = 'fixed';
+  modal.style.top = '0';
+  modal.style.left = '0';
+  modal.style.width = '100vw';
+  modal.style.height = '100vh';
+  modal.style.background = 'rgba(4, 8, 17, 0.85)';
+  modal.style.display = 'flex';
+  modal.style.alignItems = 'center';
+  modal.style.justifyContent = 'center';
+  modal.style.zIndex = '10000';
+  modal.style.backdropFilter = 'blur(10px)';
+  modal.style.padding = '16px';
+
+  modal.innerHTML = `
+    <div class="glass-card" style="max-width: 420px; width: 100%; padding: 28px; text-align: center; border: 1.5px solid rgba(211,47,47,0.3); border-radius: 20px; background: #ffffff; color: #1a1a1a; box-shadow: 0 20px 40px rgba(0,0,0,0.3);">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="width: 36px; height: 36px; border-radius: 50%; background: rgba(211,47,47,0.1); display: flex; align-items: center; justify-content: center; color: #D32F2F; font-size: 18px;">
+            <i class="fa-solid fa-qrcode"></i>
+          </div>
+          <h3 style="font-size: 18px; font-weight: 800; color: #111; margin: 0;">Instant UPI Settlement</h3>
+        </div>
+        <button id="close-upi-modal-btn" style="background: none; border: none; font-size: 18px; cursor: pointer; color: #888;">✕</button>
+      </div>
+
+      <p style="font-size: 13px; color: #666; margin-bottom: 16px;">
+        Pay <strong>${payeeName}</strong> zero-fee via any UPI App (GPay, PhonePe, Paytm, BHIM).
+      </p>
+
+      <div style="background: #f8f9fa; border: 1px solid #e9ecef; border-radius: 16px; padding: 16px; display: inline-block; margin-bottom: 16px;">
+        <img src="${qrUrl}" alt="Scan UPI QR" style="width: 200px; height: 200px; display: block; border-radius: 8px; margin: 0 auto;" />
+        <div style="margin-top: 10px; font-size: 12px; font-weight: 700; color: #555;">
+          Amount: <span style="color: #D32F2F; font-size: 16px;">₹${numericAmount.toLocaleString('en-IN')}</span>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 8px; margin-bottom: 16px;">
+        <input type="text" id="upi-vpa-copy-field" value="${payeeUpi}" readonly style="flex: 1; padding: 10px 12px; font-size: 12px; border: 1px solid #ddd; border-radius: 8px; background: #fafafa; font-family: monospace;">
+        <button id="copy-upi-vpa-btn" class="btn btn-secondary" style="padding: 10px 14px; font-size: 12px; white-space: nowrap;">
+          <i class="fa-solid fa-copy"></i> Copy
+        </button>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <a href="${upiUri}" class="btn btn-primary" style="background: #D32F2F; color: #fff; text-decoration: none; padding: 12px; border-radius: 10px; font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: center; gap: 8px;">
+          <i class="fa-solid fa-mobile-screen-button"></i> Open in UPI App (Mobile)
+        </a>
+        <button id="mark-upi-settled-btn" class="btn" style="border: 1.5px solid #2E7D32; color: #2E7D32; background: rgba(46,125,50,0.06); padding: 12px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px;">
+          <i class="fa-solid fa-check"></i> I've Paid — Mark as Settled
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  // Close handlers
+  modal.querySelector('#close-upi-modal-btn')?.addEventListener('click', () => modal.remove());
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) modal.remove();
+  });
+
+  // Copy VPA handler
+  modal.querySelector('#copy-upi-vpa-btn')?.addEventListener('click', () => {
+    navigator.clipboard.writeText(payeeUpi);
+    const btn = modal.querySelector('#copy-upi-vpa-btn');
+    if (btn) btn.innerHTML = `<i class="fa-solid fa-check"></i> Copied!`;
+    setTimeout(() => {
+      if (btn) btn.innerHTML = `<i class="fa-solid fa-copy"></i> Copy`;
+    }, 2000);
+  });
+
+  // Mark settled handler
+  modal.querySelector('#mark-upi-settled-btn')?.addEventListener('click', async () => {
+    const settleBtn = modal.querySelector('#mark-upi-settled-btn');
+    if (settleBtn) {
+      settleBtn.disabled = true;
+      settleBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Recording settlement...`;
+    }
+
+    try {
+      if (expenseId && (db || window.db)) {
+        await (db || window.db).from('room_expenses').update({
+          settled: true,
+          settled_at: new Date().toISOString(),
+          transaction_ref: `UPI-WEB-${Date.now()}`
+        }).eq('id', expenseId);
+      }
+      alert(`Settlement of ₹${numericAmount.toLocaleString('en-IN')} recorded successfully! Ref: UPI-WEB-${Date.now()}`);
+      modal.remove();
+      if (typeof onSettled === 'function') onSettled();
+    } catch (err) {
+      alert("Failed to update settlement: " + err.message);
+      if (settleBtn) {
+        settleBtn.disabled = false;
+        settleBtn.innerHTML = `<i class="fa-solid fa-check"></i> I've Paid — Mark as Settled`;
+      }
+    }
+  });
+}
+
+// Landing page UPI deep-link simulator
+const simulateUpiBtn = document.getElementById('simulate-upi-btn');
+if (simulateUpiBtn) {
+  simulateUpiBtn.addEventListener('click', () => {
+    const totalStr = document.getElementById('split-total')?.textContent || '5467';
+    const amount = parseFloat(totalStr.replace(/[^0-9.]/g, '')) || 5467;
+    showWebUpiModal({
+      amount,
+      note: 'CampusStay Landing Bill Splitter',
+      payeeName: 'CampusStay Co-Living Room 302',
+      payeeUpi: 'campusstay.settle@okhdfcbank'
+    });
+  });
+}
+
 
 // ============================================================================
 // 5. SUPABASE BACKEND INTEGRATION & WEB PORTAL IMPLEMENTATION
@@ -357,6 +490,7 @@ if (supabaseLib && SUPABASE_URL && SUPABASE_ANON_KEY) {
         persistSession: true
       }
     });
+    window.db = db;
     console.log('✅ Connected to real Supabase backend');
   } catch (err) {
     console.warn('⚠️ Supabase init failed, using local simulator:', err);
@@ -380,7 +514,7 @@ function initSimulator() {
           return { data: {}, error: { message: 'User with this email already exists. Please sign in instead.' } };
         }
         const user = { id: 'mock_user_' + Math.random().toString(36).substring(2, 9), email };
-        const profile = { id: user.id, name, email, phone, role, trust_score: 85, verified: role === 'admin', preferences: { budgetMin: 2000, budgetMax: 10000, sleepHabit: 'flexible', dietary: 'any', cleanliness: 'medium' } };
+        const profile = { id: user.id, name, email, phone, role, trust_score: 85, verified: false, preferences: { budgetMin: 2000, budgetMax: 10000, sleepHabit: 'flexible', dietary: 'any', cleanliness: 'medium' } };
         users.push(profile);
         localStorage.setItem('cs_users', JSON.stringify(users));
         return { data: { user }, error: null };
@@ -777,7 +911,7 @@ async function handleSignUp(e) {
         phone,
         role,
         trust_score: 85,
-        verified: role === 'admin',
+        verified: false,
         username
       });
     }
@@ -854,8 +988,7 @@ async function handleSignIn(e) {
       return;
     }
 
-    // Build profile directly from auth session (no extra DB call needed — avoids RLS issues)
-    // onAuthStateChange will fire and sync the full profile from DB in the background
+    // Build profile directly from auth session
     const meta = data.user.user_metadata || {};
     const profileName = meta.name || meta.full_name || email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
@@ -881,9 +1014,9 @@ async function handleSignIn(e) {
             return;
           }
           currentUserProfile = dbProfile;
-          if (navUsername) navUsername.textContent = dbProfile.name;
+          if (navUsername) navUsername.textContent = currentUserProfile.name;
           const avatarEl = document.getElementById('dashboard-user-avatar');
-          if (avatarEl) avatarEl.src = dbProfile.profile_pic || currentUserProfile.profile_pic;
+          if (avatarEl) avatarEl.src = currentUserProfile.profile_pic || 'https://api.dicebear.com/7.x/adventurer/png?seed=' + data.user.id;
           setupRealtimeBlockListener(db, data.user.id);
         }
       }).catch(() => {});
@@ -1209,7 +1342,10 @@ function syncUIForLoggedInUser() {
 
   document.getElementById('dashboard-user-avatar').src = currentUserProfile.profile_pic || 'https://api.dicebear.com/7.x/adventurer/png?seed=' + currentUserProfile.id;
   document.getElementById('dashboard-user-name').textContent = currentUserProfile.name;
-  document.getElementById('dashboard-user-role').textContent = currentUserProfile.role.toUpperCase();
+
+  const roleBadgeEl = document.getElementById('dashboard-user-role');
+  roleBadgeEl.textContent = (currentUserProfile.role || 'STUDENT').toUpperCase();
+
   document.getElementById('dashboard-user-score-val').textContent = currentUserProfile.trust_score || 85;
 
   showDashboard();
@@ -1223,19 +1359,16 @@ function renderSidebar() {
   const tabs = currentUserProfile.role === 'student' ? [
     { id: 'explore', label: 'Explore Rooms', icon: 'fa-hotel' },
     { id: 'my-room', label: 'My Room', icon: 'fa-house-user' },
+    { id: 'rent-payments', label: 'Rent Payments & Invoices', icon: 'fa-credit-card' },
     { id: 'matcher', label: 'Roommate Matcher', icon: 'fa-people-arrows' },
     { id: 'bookings', label: 'Bookings & Split', icon: 'fa-calculator' },
     { id: 'student-bills', label: 'My Bills', icon: 'fa-file-invoice-dollar' },
     { id: 'tickets', label: 'Maintenance SLA', icon: 'fa-screwdriver-wrench' },
     { id: 'chat', label: 'Real-time Chat', icon: 'fa-comments' },
     { id: 'profile', label: 'My Profile & Verification', icon: 'fa-id-card' }
-  ] : currentUserProfile.role === 'admin' ? [
-    { id: 'admin-panel', label: 'Admin Panel', icon: 'fa-shield-halved' },
-    { id: 'explore', label: 'Explore Rooms', icon: 'fa-hotel' },
-    { id: 'chat', label: 'All Chats', icon: 'fa-comments' },
-    { id: 'profile', label: 'My Profile', icon: 'fa-user-gear' }
   ] : [
     { id: 'listings', label: 'My Listings', icon: 'fa-house-medical' },
+    { id: 'owner-settlements', label: 'Rent & Bank Settlements', icon: 'fa-building-columns' },
     { id: 'owner-verification', label: 'Owner Verification', icon: 'fa-id-card' },
     { id: 'deletion-requests', label: 'Deletion Requests', icon: 'fa-trash-can' },
     { id: 'approvals', label: 'Booking Requests', icon: 'fa-clipboard-check' },
@@ -1269,6 +1402,7 @@ function renderActiveView(viewId) {
 
   if (viewId === 'explore') loadExploreView(pane);
   else if (viewId === 'my-room') loadMyRoomView(pane);
+  else if (viewId === 'rent-payments') loadStudentRentPaymentsView(pane);
   else if (viewId === 'matcher') loadMatcherView(pane);
   else if (viewId === 'bookings') loadBookingsView(pane);
   else if (viewId === 'student-bills') loadStudentBillsView(pane);
@@ -1278,6 +1412,7 @@ function renderActiveView(viewId) {
   
   // Owner Views
   else if (viewId === 'listings') loadOwnerListings(pane);
+  else if (viewId === 'owner-settlements') loadOwnerSettlementsView(pane);
   else if (viewId === 'owner-verification') loadOwnerVerificationView(pane);
   else if (viewId === 'deletion-requests') loadOwnerDeletionRequests(pane);
   else if (viewId === 'approvals') loadOwnerApprovals(pane);
@@ -1285,14 +1420,20 @@ function renderActiveView(viewId) {
   else if (viewId === 'sla') loadOwnerSLA(pane);
   else if (viewId === 'owner-chat') loadChatView(pane);
   else if (viewId === 'trust') loadOwnerTrust(pane);
-  // Admin Views
-  else if (viewId === 'admin-panel') loadAdminPanel(pane);
 }
 
 
 // ============================================================================
 // 6. STUDENT DASHBOARD VIEW IMPLEMENTATIONS
 // ============================================================================
+
+// Helper: HTML string sanitizer
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str).replace(/[&<>"']/g, function(m) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m];
+  });
+}
 
 // Helper: Distance Haversine formula
 function getDistance(lat1, lon1, lat2, lon2) {
@@ -1430,6 +1571,18 @@ function showRoomDetail(pane, room, studentLat, studentLng, alreadyBooked = fals
               </span>
             `).join('')}
           </div>
+
+          <div style="margin-top: 32px; border-top: 1px solid var(--border-glass); padding-top: 20px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+              <h3 style="margin: 0; font-size: 16px;"><i class="fa-solid fa-star" style="color: #ffb703;"></i> Tenant Reviews &amp; Ratings</h3>
+              <button class="btn btn-secondary" id="write-room-review-btn" style="padding: 4px 10px; font-size: 11px;">
+                <i class="fa-solid fa-pen-to-square"></i> Write Review
+              </button>
+            </div>
+            <div id="room-reviews-list" style="display: flex; flex-direction: column; gap: 10px;">
+              <p style="font-size: 12px; color: var(--text-muted);"><i class="fa-solid fa-spinner fa-spin"></i> Loading verified reviews...</p>
+            </div>
+          </div>
         </div>
 
         <div>
@@ -1562,12 +1715,81 @@ function showRoomDetail(pane, room, studentLat, studentLng, alreadyBooked = fals
     currentActiveTab = 'chat';
     renderSidebar();
   });
+
+  // Load and render verified reviews for this room
+  (async () => {
+    const listEl = document.getElementById('room-reviews-list');
+    if (!listEl) return;
+    try {
+      const { data: reviews, error } = await db.from('room_reviews').select('*').eq('room_id', room.id).order('created_at', { ascending: false });
+      if (error || !reviews || reviews.length === 0) {
+        listEl.innerHTML = '<p style="font-size: 12px; color: var(--text-muted); font-style: italic; margin: 4px 0;">No reviews yet. Be the first verified tenant to rate this property!</p>';
+      } else {
+        listEl.innerHTML = reviews.map(r => `
+          <div class="glass-card" style="padding: 12px; border-radius: 8px; border: 1px solid var(--border-glass);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <span style="font-size: 13px; font-weight: bold; color: var(--text-main);">${escapeHtml(r.student_name || 'Verified Tenant')}</span>
+              <span style="font-size: 12px; color: #ffb703;">${'★'.repeat(Math.max(1, Math.min(5, r.rating || 5)))}${'☆'.repeat(5 - Math.max(1, Math.min(5, r.rating || 5)))}</span>
+            </div>
+            <p style="font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.4;">${escapeHtml(r.comment || 'Verified co-living resident.')}</p>
+          </div>
+        `).join('');
+      }
+    } catch (e) {
+      if (listEl) listEl.innerHTML = '<p style="font-size: 12px; color: var(--text-muted);">Could not load reviews.</p>';
+    }
+  })();
+
+  // Review submission with eligibility verification
+  document.getElementById('write-room-review-btn')?.addEventListener('click', async () => {
+    try {
+      const { data: eligibleBookings } = await db
+        .from('bookings')
+        .select('id, status')
+        .eq('room_id', room.id)
+        .eq('student_id', currentUserProfile.id)
+        .in('status', ['Confirmed', 'Active', 'Completed']);
+
+      if (!eligibleBookings || eligibleBookings.length === 0) {
+        showToast('Review Eligibility: Only verified tenants with a Confirmed, Active, or Completed booking can review this flat.', 'error');
+        return;
+      }
+
+      const ratingStr = prompt('Enter your rating from 1 to 5 stars:', '5');
+      if (!ratingStr) return;
+      const rating = parseInt(ratingStr, 10);
+      if (isNaN(rating) || rating < 1 || rating > 5) {
+        showToast('Invalid rating. Enter a number between 1 and 5.', 'error');
+        return;
+      }
+
+      const comment = prompt('Enter your review comment:', 'Comfortable accommodation and great amenities.');
+      if (!comment || !comment.trim()) return;
+
+      const { error } = await db.from('room_reviews').insert({
+        room_id: room.id,
+        student_id: currentUserProfile.id,
+        student_name: currentUserProfile.name,
+        rating: rating,
+        comment: comment.trim()
+      });
+
+      if (error) {
+        showToast(`Review Error: ${error.message}`, 'error');
+      } else {
+        showToast('Review submitted successfully! Thank you for rating this property.', 'success');
+        showRoomDetail(pane, room, studentLat, studentLng, alreadyBooked);
+      }
+    } catch (err) {
+      showToast(`Review Error: ${err.message || err}`, 'error');
+    }
+  });
 }
 
 // 6.2 ROOMMATE MATCHER VIEW
 async function loadMatcherView(pane) {
-  // Query all other students
-  const { data: students, error } = await db.from('users').select('*').eq('role', 'student').neq('id', currentUserProfile.id);
+  // Query all other students via privacy-safe public profiles view
+  const { data: students, error } = await db.from('user_public_profiles').select('*').eq('role', 'student').neq('id', currentUserProfile.id);
   if (error || !students) {
     pane.innerHTML = `<p style="color: var(--primary);">Error querying roommate matching list: ${error ? error.message : 'Unknown'}</p>`;
     return;
@@ -1729,6 +1951,43 @@ async function loadBookingsView(pane) {
     return;
   }
 
+  // If booking is Confirmed (awaiting payment)
+  if (activeBooking.status === 'Confirmed') {
+    pane.innerHTML = `
+      <div style="text-align: center; padding: 40px;" class="glass-card">
+        <i class="fa-solid fa-circle-check fa-3x" style="color: var(--green); margin-bottom: 20px;"></i>
+        <h3>Booking Request Confirmed!</h3>
+        <p style="color: var(--text-muted); margin-top: 8px;">Flat: <strong>${escapeHtml(activeBooking.rooms?.title || 'Selected Room')}</strong></p>
+        <p style="color: var(--text-muted); font-size: 14px; max-width: 500px; margin: 12px auto;">
+          The landlord has approved your booking! To complete your move-in and officially activate your stay, please proceed to pay your initial monthly rent.
+        </p>
+        <button class="btn btn-primary" id="btn-goto-rent-pay" style="margin-top: 20px; padding: 12px 24px; font-size: 14px;">
+          <i class="fa-solid fa-credit-card"></i> Proceed to Rent Payment
+        </button>
+      </div>
+    `;
+    document.getElementById('btn-goto-rent-pay')?.addEventListener('click', () => {
+      currentActiveTab = 'rent-payments';
+      renderSidebar();
+    });
+    return;
+  }
+
+  // If booking is Exit Requested
+  if (activeBooking.status === 'Exit Requested') {
+    pane.innerHTML = `
+      <div style="text-align: center; padding: 40px;" class="glass-card">
+        <i class="fa-solid fa-door-open fa-3x" style="color: #ffb703; margin-bottom: 20px;"></i>
+        <h3>Room Exit Request Under Review</h3>
+        <p style="color: var(--text-muted); margin-top: 8px;">Flat: <strong>${escapeHtml(activeBooking.rooms?.title || 'Selected Room')}</strong></p>
+        <p style="color: var(--text-muted); font-size: 14px; max-width: 500px; margin: 12px auto;">
+          Your exit request has been submitted to the landlord. Once the landlord conducts final flat inspection and approves, your stay will be marked completed.
+        </p>
+      </div>
+    `;
+    return;
+  }
+
   // Retrieve occupancy list to calculate rent split
   const { data: allActiveBookings } = await db.from('bookings').select('id').eq('room_id', activeBooking.room_id).eq('status', 'Active');
   const occupantCount = Math.max(1, allActiveBookings ? allActiveBookings.length : 1);
@@ -1807,58 +2066,32 @@ async function loadBookingsView(pane) {
     </div>
   `;
 
-  // Checkout Payment integration
+  // Checkout Payment integration (Authoritative Razorpay Gateway)
   document.getElementById('pay-split-invoice-btn')?.addEventListener('click', async () => {
     const payBtn = document.getElementById('pay-split-invoice-btn');
     if (!payBtn) return;
     const origText = payBtn.innerHTML;
     payBtn.disabled = true;
-    payBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading Razorpay secure gateway...';
+    payBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Initializing secure gateway...';
 
-    setTimeout(async () => {
-      payBtn.innerHTML = '<i class="fa-solid fa-shield-check"></i> Processing transaction...';
-
-      // Insert billing payment log in database
-      const { data: payment, error } = await db.from('payments').insert({
-        booking_id: activeBooking.id,
-        student_id: currentUserProfile.id,
-        amount: grandTotalShare,
-        method: 'UPI',
-        status: 'Successful',
-        razorpay_id: 'pay_' + Math.random().toString(36).substring(2, 11),
-        receipt: 'rec_' + Date.now()
-      }).select().single();
-
-      setTimeout(() => {
-        // Success dialog overlay
-        const dialog = document.createElement('div');
-        dialog.className = 'modal-overlay';
-        dialog.innerHTML = `
-          <div class="glass-card success-popup" style="text-align: center; max-width: 380px; padding: 40px; border-color: var(--green);">
-            <div style="width: 60px; height: 60px; border-radius: 50%; background: var(--green); display: flex; align-items: center; justify-content: center; margin: 0 auto 20px auto; font-size: 24px; color: #070e1b;">
-              <i class="fa-solid fa-check"></i>
-            </div>
-            <h3 style="color: var(--green); font-size: 22px; margin-bottom: 8px;">PAYMENT VERIFIED</h3>
-            <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 24px;">Your co-living split bills have been successfully settled and receipts logged in backend.</p>
-            <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-glass); padding: 12px; border-radius: 10px; font-size: 11px; font-family: monospace; color: var(--text-main); margin-bottom: 24px;">
-              Razorpay ID: ${payment?.razorpay_id || 'pay_unknown'}
-            </div>
-            <button class="btn btn-primary" id="success-ok-btn" style="width: 100%; justify-content: center; background: var(--green); color: #070e1b;">
-              Return to Portal
-            </button>
-          </div>
-        `;
-        document.body.appendChild(dialog);
-        
-        document.getElementById('success-ok-btn')?.addEventListener('click', () => {
-          dialog.remove();
-          payBtn.disabled = false;
-          payBtn.innerHTML = origText;
-          renderActiveView('bookings');
-        });
-      }, 1000);
-
-    }, 1500);
+    try {
+      if (typeof window.triggerRazorpayWebPayment === 'function') {
+        await window.triggerRazorpayWebPayment(
+          grandTotalShare,
+          activeBooking.id,
+          (activeBooking.rooms?.title || 'Split Bill') + ' - Co-living Settlement',
+          null
+        );
+      } else {
+        alert("Payment gateway is not currently available. Please try again later.");
+      }
+    } catch (err) {
+      console.error("Payment initiation failed:", err);
+      alert("Payment initiation failed: " + (err.message || "Please try again."));
+    } finally {
+      payBtn.disabled = false;
+      payBtn.innerHTML = origText;
+    }
   });
 }
 
@@ -2043,54 +2276,32 @@ async function loadStudentBillsView(pane) {
     </div>
   `;
 
-  // Pay button handler
+  // Pay button handler (Authoritative Razorpay Gateway)
   const billsPayBtn = document.getElementById('bills-pay-btn');
   if (billsPayBtn) {
     billsPayBtn.addEventListener('click', async () => {
       const origText = billsPayBtn.innerHTML;
       billsPayBtn.disabled = true;
-      billsPayBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Connecting to Razorpay...';
+      billsPayBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Initializing secure gateway...';
 
-      setTimeout(async () => {
-        billsPayBtn.innerHTML = '<i class="fa-solid fa-shield-check"></i> Authorizing...';
-
-        const { data: payment } = await db.from('payments').insert({
-          booking_id: activeBooking.id,
-          student_id: currentUserProfile.id,
-          amount: totalShare,
-          method: 'UPI',
-          status: 'Successful',
-          razorpay_id: 'pay_' + Math.random().toString(36).substring(2, 11),
-          receipt: 'rec_' + Date.now()
-        }).select().single();
-
-        setTimeout(() => {
-          const dialog = document.createElement('div');
-          dialog.className = 'modal-overlay';
-          dialog.innerHTML = `
-            <div class="glass-card" style="text-align: center; max-width: 380px; padding: 40px; border-color: var(--green);">
-              <div style="width: 64px; height: 64px; border-radius: 50%; background: var(--green); display: flex; align-items: center; justify-content: center; margin: 0 auto 20px; font-size: 26px; color: #fff;">
-                <i class="fa-solid fa-check"></i>
-              </div>
-              <h3 style="color: var(--green); font-size: 22px; margin-bottom: 8px;">Payment Successful!</h3>
-              <p style="color: var(--text-muted); font-size: 14px; margin-bottom: 8px;">₹${totalShare.toLocaleString('en-IN')} paid for ${latestBill.billing_month}</p>
-              <p style="color: var(--text-muted); font-size: 13px; margin-bottom: 24px;">Your share split by ${occupantCount} real member${occupantCount !== 1 ? 's' : ''} — accurate & verified.</p>
-              <div style="background: rgba(0,0,0,0.03); border: 1px solid var(--border-glass); padding: 12px; border-radius: 10px; font-size: 11px; font-family: monospace; color: var(--text-main); margin-bottom: 24px;">
-                ${payment?.razorpay_id || 'pay_ref_' + Date.now()}
-              </div>
-              <button class="btn btn-primary" id="bill-success-ok" style="width: 100%; justify-content: center; background: var(--green);">
-                Done
-              </button>
-            </div>`;
-          document.body.appendChild(dialog);
-          document.body.style.overflow = 'hidden';
-          document.getElementById('bill-success-ok')?.addEventListener('click', () => {
-            dialog.remove();
-            document.body.style.overflow = '';
-            loadStudentBillsView(pane); // Refresh to show payment in history
-          });
-        }, 1000);
-      }, 1500);
+      try {
+        if (typeof window.triggerRazorpayWebPayment === 'function') {
+          await window.triggerRazorpayWebPayment(
+            totalShare,
+            activeBooking.id,
+            `Utility Bills (${latestBill.billing_month})`,
+            null
+          );
+        } else {
+          alert("Payment gateway is not currently available. Please try again later.");
+        }
+      } catch (err) {
+        console.error("Payment initiation failed:", err);
+        alert("Payment initiation failed: " + (err.message || "Please try again."));
+      } finally {
+        billsPayBtn.disabled = false;
+        billsPayBtn.innerHTML = origText;
+      }
     });
   }
 }
@@ -2260,7 +2471,7 @@ async function loadChatView(pane) {
     let peerName = "Participant";
     
     if (peerId) {
-      const { data: peer } = await db.from('users').select('name').eq('id', peerId).single();
+      const { data: peer } = await db.from('user_public_profiles').select('name').eq('id', peerId).maybeSingle();
       if (peer) peerName = peer.name;
     }
 
@@ -2303,7 +2514,7 @@ async function loadChatView(pane) {
     const pId = initialActiveChat.participants.find(p => p !== currentUserProfile.id);
     let pName = "Landlord / Tenant";
     if (pId) {
-      const { data: peer } = await db.from('users').select('name').eq('id', pId).single();
+      const { data: peer } = await db.from('user_public_profiles').select('name').eq('id', pId).maybeSingle();
       if (peer) pName = peer.name;
     }
     loadMessagesForChat(activeChatRoomId, pName);
@@ -2419,22 +2630,35 @@ async function loadMyRoomView(pane) {
   const room = activeBooking.rooms || {};
   const isRequested = activeBooking.status === 'Requested';
 
-  // Fetch landlord/owner details
-  const { data: ownerData } = await db.from('users').select('*').eq('id', activeBooking.owner_id).single();
-  const landlordName = ownerData?.name || 'Property Landlord';
-  const landlordPhone = ownerData?.phone || 'Contact via Chat';
-  const landlordEmail = ownerData?.email || '';
+  // Fetch landlord/owner details via authorized counterpart contacts view or fallback
+  const { data: contactData } = await db.from('booking_counterpart_contacts').select('*').eq('booking_id', activeBooking.id).maybeSingle();
+  const { data: ownerProfile } = await db.from('user_public_profiles').select('profile_pic').eq('id', activeBooking.owner_id).maybeSingle();
+  const landlordName = contactData?.owner_name || 'Property Landlord';
+  const landlordPhone = contactData?.owner_phone || 'Contact via Chat';
+  const landlordEmail = contactData?.owner_email || '';
+  const landlordPic = ownerProfile?.profile_pic || 'https://api.dicebear.com/7.x/adventurer/png?seed=Owner';
 
   // Fetch roommates (other active bookings for the same room)
-  const { data: roomBookings } = await db.from('bookings').select('student_id, users(*)').eq('room_id', activeBooking.room_id).in('status', ['Active', 'Confirmed']);
-  const roommates = (roomBookings || []).map(b => b.users).filter(u => u && u.id !== currentUserProfile.id);
+  const { data: roomBookings } = await db.from('bookings').select('student_id').eq('room_id', activeBooking.room_id).in('status', ['Active', 'Confirmed']);
+  const roommateIds = (roomBookings || []).map(b => b.student_id).filter(id => id && id !== currentUserProfile.id);
+  let roommates = [];
+  if (roommateIds.length > 0) {
+    const { data: rmData } = await db.from('user_public_profiles').select('*').in('id', roommateIds);
+    roommates = rmData || [];
+  }
 
   // Fetch latest room bills
   const { data: bills } = await db.from('room_bills').select('*').eq('room_id', activeBooking.room_id).order('created_at', { ascending: false }).limit(1);
   const latestBill = bills && bills.length > 0 ? bills[0] : { electricity_bill: 1500, maid_bill: 2000, wifi_bill: 900, billing_month: 'Current Month' };
 
   // Fetch room expenses
-  const { data: expenses } = await db.from('room_expenses').select('*, users(name)').eq('room_id', activeBooking.room_id).order('created_at', { ascending: false });
+  const { data: expensesData } = await db.from('room_expenses').select('*').eq('room_id', activeBooking.room_id).order('created_at', { ascending: false });
+  const nameMap = { [currentUserProfile.id]: currentUserProfile.name };
+  (roommates || []).forEach(r => { if (r.id) nameMap[r.id] = r.name; });
+  const expenses = (expensesData || []).map(e => ({
+    ...e,
+    users: { name: nameMap[e.paid_by] || 'Roommate' }
+  }));
 
   // Fetch maintenance tickets for this room
   const { data: tickets } = await db.from('maintenance').select('*').eq('room_id', activeBooking.room_id).order('created_at', { ascending: false });
@@ -2493,7 +2717,7 @@ async function loadMyRoomView(pane) {
             <i class="fa-solid fa-user-tie" style="color: var(--primary);"></i> Property Owner / Landlord
           </h3>
           <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 16px;">
-            <img src="${ownerData?.profile_pic || 'https://api.dicebear.com/7.x/adventurer/png?seed=Owner'}" style="width: 50px; height: 50px; border-radius: 50%; object-fit: cover;" alt="Landlord">
+            <img src="${landlordPic}" style="width: 50px; height: 50px; border-radius: 50%; object-fit: cover;" alt="Landlord">
             <div>
               <h4 style="font-size: 15px; font-weight: 700; margin: 0;">${landlordName}</h4>
               <span style="font-size: 12px; color: var(--text-muted);"><i class="fa-solid fa-envelope"></i> ${landlordEmail}</span>
@@ -2542,9 +2766,14 @@ async function loadMyRoomView(pane) {
             <h3 style="font-size: 18px; font-weight: 800;"><i class="fa-solid fa-calculator" style="color: var(--primary); margin-right: 8px;"></i>Utility Bills & Shared Expenses Splitter</h3>
             <p style="font-size: 13px; color: var(--text-muted); margin-top: 2px;">Divided dynamically based on ${occupantCount} active roommate headcount.</p>
           </div>
-          <button class="btn btn-primary" id="pay-myroom-share-btn" style="padding: 10px 20px; font-size: 13px;">
-            <i class="fa-solid fa-credit-card"></i> Pay Total Share ₹${totalShare.toLocaleString('en-IN')}
-          </button>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="btn btn-primary" id="pay-myroom-share-btn" style="padding: 10px 18px; font-size: 13px;">
+              <i class="fa-solid fa-credit-card"></i> Pay via Razorpay ₹${totalShare.toLocaleString('en-IN')}
+            </button>
+            <button class="btn" id="pay-myroom-upi-btn" style="padding: 10px 18px; font-size: 13px; border: 1.5px solid var(--primary, #D32F2F); color: var(--primary, #D32F2F); background: rgba(211,47,47,0.06); font-weight: 700; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+              <i class="fa-solid fa-qrcode"></i> Settle UPI (Zero-Fee)
+            </button>
+          </div>
         </div>
 
         <!-- Expense Grid Shares -->
@@ -2592,10 +2821,22 @@ async function loadMyRoomView(pane) {
             <p style="font-size: 12px; color: var(--text-muted);">No custom room expenses logged yet.</p>
           ` : `
             <div style="display: flex; flex-direction: column; gap: 8px;">
-              ${expenses.slice(0, 5).map(ex => `
-                <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(0,0,0,0.02); border-radius: 8px; font-size: 13px;">
-                  <span><strong>${ex.description}</strong> (Paid by ${ex.users?.name || 'Roommate'})</span>
-                  <span style="font-weight: 700; color: var(--primary);">₹${ex.amount}</span>
+              ${expenses.slice(0, 8).map(ex => `
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: rgba(0,0,0,0.02); border-radius: 8px; font-size: 13px;">
+                  <div>
+                    <strong>${ex.description}</strong>
+                    <span style="font-size: 11px; color: var(--text-muted); display: block;">Paid by ${ex.users?.name || 'Roommate'} • ${new Date(ex.created_at).toLocaleDateString('en-IN')}</span>
+                  </div>
+                  <div style="display: flex; align-items: center; gap: 10px;">
+                    <span style="font-weight: 700; color: var(--primary);">₹${ex.amount}</span>
+                    ${ex.settled ? `
+                      <span style="font-size: 11px; background: rgba(46,125,50,0.1); color: var(--green); padding: 3px 8px; border-radius: 6px; font-weight: 700;">✓ Settled</span>
+                    ` : `
+                      <button class="btn-upi-settle-item" data-id="${ex.id}" data-desc="${ex.description}" data-amount="${ex.amount}" data-paidby="${ex.users?.name || 'Roommate'}" style="background: none; border: 1px solid var(--primary, #D32F2F); color: var(--primary, #D32F2F); font-size: 11px; padding: 3px 8px; border-radius: 6px; cursor: pointer; font-weight: 700; display: inline-flex; align-items: center; gap: 4px;">
+                        <i class="fa-solid fa-qrcode"></i> Settle UPI
+                      </button>
+                    `}
+                  </div>
                 </div>
               `).join('')}
             </div>
@@ -2688,6 +2929,34 @@ async function loadMyRoomView(pane) {
 
   document.getElementById('pay-myroom-share-btn')?.addEventListener('click', () => {
     simulateRazorpayPayment(totalShare, 'My Room Utility Share');
+  });
+
+  document.getElementById('pay-myroom-upi-btn')?.addEventListener('click', () => {
+    showWebUpiModal({
+      amount: totalShare,
+      note: 'My Room Utility Share',
+      payeeName: landlordName || 'Landlord',
+      payeeUpi: 'campusstay.settle@okhdfcbank',
+      onSettled: () => loadMyRoomView(pane)
+    });
+  });
+
+  document.querySelectorAll('.btn-upi-settle-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const expId = btn.dataset.id;
+      const desc = btn.dataset.desc;
+      const amount = parseFloat(btn.dataset.amount) || 0;
+      const share = Math.round(amount / (occupantCount || 1));
+      const paidBy = btn.dataset.paidby;
+      showWebUpiModal({
+        amount: share,
+        note: `Expense Split: ${desc}`,
+        payeeName: paidBy,
+        payeeUpi: `${paidBy.toLowerCase().replace(/[^a-z0-9]/g, '')}@oksbi`,
+        expenseId: expId,
+        onSettled: () => loadMyRoomView(pane)
+      });
+    });
   });
 }
 
@@ -3082,17 +3351,16 @@ async function loadOwnerVerificationView(pane) {
   });
 }
 
-// Helper: Upload file to Supabase Storage or convert to Base64
+// Helper: Upload file to private Supabase Storage bucket
 async function uploadDocumentFile(file, prefix) {
   try {
-    const fileName = `verifications/${currentUserProfile.id}_${prefix}_${Date.now()}_${file.name}`;
-    const { error } = await db.storage.from('room-images').upload(fileName, file, { upsert: true });
+    const fileName = `${currentUserProfile.id}/${prefix}_${Date.now()}_${file.name}`;
+    const { error } = await db.storage.from('verification-documents').upload(fileName, file, { upsert: true });
     if (!error) {
-      const { data } = db.storage.from('room-images').getPublicUrl(fileName);
-      if (data && data.publicUrl) return data.publicUrl;
+      return fileName; // Private object path
     }
   } catch (e) {
-    console.warn("Supabase Storage upload fallback to base64 data URL: ", e);
+    console.error("Storage upload error:", e);
   }
 
   // Base64 fallback if storage bucket or network policy blocks binary direct stream
@@ -3336,13 +3604,24 @@ async function loadOwnerApprovals(pane) {
             <p style="font-size: 12px; color: var(--cyan); margin-top: 4px;">Requested Move-in: ${new Date(req.move_in_date).toLocaleDateString()}</p>
           </div>
           <div style="text-align: right;">
-            <span class="tag" style="margin-bottom: 10px; display: inline-block; background: ${req.status === 'Active' ? 'rgba(0, 245, 160, 0.1)' : 'rgba(255, 75, 92, 0.1)'}; color: ${req.status === 'Active' ? 'var(--green)' : 'var(--primary)'};">${req.status}</span>
+            <span class="tag" style="margin-bottom: 10px; display: inline-block; background: ${req.status === 'Active' || req.status === 'Confirmed' ? 'rgba(0, 245, 160, 0.1)' : 'rgba(255, 75, 92, 0.1)'}; color: ${req.status === 'Active' || req.status === 'Confirmed' ? 'var(--green)' : 'var(--primary)'};">${req.status}</span>
             <div>
               ${req.status === 'Requested' ? `
-                <button class="btn btn-primary approve-req-btn" data-bid="${req.id}" style="padding: 6px 12px; font-size: 12px; background: var(--green); color: #070e1b;">
-                  Approve Move-In
-                </button>
-              ` : `<span style="font-size: 12px; color: var(--text-muted);">Booking approved</span>`}
+                <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                  <button class="btn btn-primary approve-req-btn" data-bid="${req.id}" style="padding: 6px 12px; font-size: 12px; background: var(--green); color: #070e1b;">
+                    Approve
+                  </button>
+                  <button class="btn btn-secondary reject-req-btn" data-bid="${req.id}" style="padding: 6px 12px; font-size: 12px; color: var(--primary);">
+                    Decline
+                  </button>
+                </div>
+              ` : req.status === 'Exit Requested' ? `
+                <div style="display: flex; gap: 8px; justify-content: flex-end;">
+                  <button class="btn btn-primary approve-exit-btn" data-bid="${req.id}" style="padding: 6px 12px; font-size: 12px; background: var(--cyan); color: #070e1b;">
+                    Approve Move-out
+                  </button>
+                </div>
+              ` : `<span style="font-size: 12px; color: var(--text-muted);">${req.status === 'Confirmed' ? 'Confirmed — Awaiting Payment' : 'Booking ' + req.status}</span>`}
             </div>
           </div>
         </div>
@@ -3353,16 +3632,51 @@ async function loadOwnerApprovals(pane) {
   document.querySelectorAll('.approve-req-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
-      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Approving...';
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Confirming...';
 
-      const { error } = await db.from('bookings').update({ status: 'Active' }).eq('id', btn.dataset.bid);
+      // Owner approves request: transitions to Confirmed (not Active; Active requires certified payment)
+      const { error } = await db.from('bookings').update({ status: 'Confirmed' }).eq('id', btn.dataset.bid);
 
       if (error) {
         alert(`Approval error: ${error.message}`);
         btn.disabled = false;
-        btn.textContent = 'Approve Move-In';
+        btn.textContent = 'Approve';
       } else {
-        alert("Booking request approved! Student occupancy is active.");
+        alert("Booking request confirmed! Student may now sign the agreement and complete rent payment.");
+        renderActiveView('approvals');
+      }
+    });
+  });
+
+  document.querySelectorAll('.reject-req-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm("Are you sure you want to decline this booking request?")) return;
+      btn.disabled = true;
+
+      const { error } = await db.from('bookings').update({ status: 'Cancelled' }).eq('id', btn.dataset.bid);
+
+      if (error) {
+        alert(`Decline error: ${error.message}`);
+        btn.disabled = false;
+      } else {
+        alert("Booking request declined.");
+        renderActiveView('approvals');
+      }
+    });
+  });
+
+  document.querySelectorAll('.approve-exit-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!confirm("Confirm student move-out and mark booking as Completed?")) return;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Processing...';
+      const { error } = await db.from('bookings').update({ status: 'Completed' }).eq('id', btn.dataset.bid);
+      if (error) {
+        alert(`Error: ${error.message}`);
+        btn.disabled = false;
+        btn.textContent = 'Approve Move-out';
+      } else {
+        alert("Student exit approved. Booking marked as Completed!");
         renderActiveView('approvals');
       }
     });
@@ -3684,274 +3998,648 @@ async function loadOwnerDeletionRequests(pane) {
   `;
 }
 
+// ----------------------------------------------------------------------------
+// 14. STUDENT RENT PAYMENTS & INVOICES VIEW
+// ----------------------------------------------------------------------------
+async function loadStudentRentPaymentsView(pane) {
+  const client = db || window.db;
+  if (!client || !currentUserProfile) return;
 
-// ============================================================================
-// 9. ADMIN PANEL VIEW (REAL-TIME DELETION REQUEST QUEUE)
-// ============================================================================
-let _adminDeletionSubscription = null;
+  try {
+    // 1. Fetch student's bookings
+    const { data: bookings } = await client
+      .from('bookings')
+      .select('*, rooms(*)')
+      .eq('student_id', currentUserProfile.id);
 
-async function loadAdminPanel(pane) {
-  if (_adminDeletionSubscription) {
-    _adminDeletionSubscription.unsubscribe();
-    _adminDeletionSubscription = null;
-  }
+    const activeBooking = (bookings || []).find(b => b.status === 'Active' || b.status === 'Confirmed' || b.status === 'Requested');
 
-  async function renderAdminQueue() {
-    const { data: requests, error } = await db.from('deletion_requests')
+    // 2. Fetch student's rent invoices
+    const { data: invoices } = await client
+      .from('rent_invoices')
       .select('*')
+      .eq('student_id', currentUserProfile.id)
       .order('created_at', { ascending: false });
 
-    // Fetch users for KYC Verification approval queue
-    const { data: allUsers } = await db.from('users').select('*');
-    const kycUsers = (allUsers || []).filter(u => u.verification_docs && u.verification_docs.length > 0);
-    const pendingKyc = kycUsers.filter(u => !u.verified);
-    const approvedKyc = kycUsers.filter(u => u.verified === true);
+    // 3. Fetch past verified payments
+    const { data: payments } = await client
+      .from('payments')
+      .select('*')
+      .eq('student_id', currentUserProfile.id)
+      .order('created_at', { ascending: false });
 
-    if (error) {
-      pane.innerHTML = `<p style="color:var(--primary);">Error: ${error.message}</p>`;
+    const unpaidInvoice = (invoices || []).find(inv => inv.status !== 'Paid');
+    const room = activeBooking?.rooms;
+    const roomTitle = room?.title || 'Accommodation Room';
+    const rentAmount = activeBooking ? activeBooking.rent : 0;
+    const now = new Date();
+    const currentMonthName = now.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+
+    pane.innerHTML = `
+      <div style="display: flex; flex-direction: column; gap: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div>
+            <h2 style="font-size: 24px; font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">
+              📄 Rent Payments & Invoices
+            </h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin: 0;">
+              View monthly rent breakdown, pay securely via Razorpay, and download transaction receipts.
+            </p>
+          </div>
+        </div>
+
+        ${!activeBooking ? `
+          <div class="glass-card" style="padding: 40px; text-align: center;">
+            <i class="fa-solid fa-hotel fa-3x" style="color: var(--text-muted); margin-bottom: 16px;"></i>
+            <h3>No Active Room Booking Found</h3>
+            <p style="color: var(--text-muted); font-size: 13px; margin-top: 6px;">
+              You do not currently have an active hostel booking. Browse the Explore tab to find and request a room.
+            </p>
+          </div>
+        ` : `
+          <!-- Current Due Invoice Card -->
+          <div class="glass-card" style="padding: 24px; border-left: 4px solid ${unpaidInvoice ? 'var(--primary)' : 'var(--accent)'};">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+              <div>
+                <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted); font-weight: 700;">
+                  CURRENT BILLING PERIOD
+                </span>
+                <h3 style="font-size: 20px; font-weight: 800; margin-top: 4px;">${unpaidInvoice?.billing_month || currentMonthName}</h3>
+                <p style="font-size: 13px; color: var(--text-muted); margin: 2px 0 0 0;">
+                  <i class="fa-solid fa-location-dot"></i> ${roomTitle} (${room?.detailed_address || 'Hostel'})
+                </p>
+              </div>
+
+              <span class="badge" style="background: ${unpaidInvoice ? 'rgba(211, 47, 47, 0.1)' : 'rgba(16, 185, 129, 0.1)'}; color: ${unpaidInvoice ? 'var(--primary)' : 'var(--accent)'}; font-weight: 700; padding: 6px 14px; border-radius: 20px;">
+                ${unpaidInvoice ? 'RENT PAYMENT DUE' : 'RENT PAID ✓'}
+              </span>
+            </div>
+
+            <!-- Price Breakdown Grid -->
+            <div style="background: rgba(0,0,0,0.02); padding: 18px; border-radius: 12px; margin-bottom: 20px;">
+              <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px;">
+                <span style="color: var(--text-muted);">Base Monthly Rent:</span>
+                <strong>₹${(unpaidInvoice ? unpaidInvoice.base_rent_paise / 100 : rentAmount).toLocaleString('en-IN')}</strong>
+              </div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px;">
+                <span style="color: var(--text-muted);">Utility & Maintenance Charges:</span>
+                <strong>₹${(unpaidInvoice?.utility_charges_paise ? unpaidInvoice.utility_charges_paise / 100 : 0).toLocaleString('en-IN')}</strong>
+              </div>
+              <div style="display: flex; justify-content: space-between; margin-bottom: 8px; font-size: 13px;">
+                <span style="color: var(--text-muted);">Payment Processing Fee:</span>
+                <span style="color: var(--accent); font-weight: 600;">₹0 (Included)</span>
+              </div>
+              <hr style="border: 0; border-top: 1px solid var(--border-glass); margin: 12px 0;">
+              <div style="display: flex; justify-content: space-between; font-size: 16px; font-weight: 800;">
+                <span>Total Payable:</span>
+                <span style="color: var(--primary);">₹${(unpaidInvoice ? unpaidInvoice.total_payable_paise / 100 : rentAmount).toLocaleString('en-IN')}</span>
+              </div>
+            </div>
+
+            ${unpaidInvoice ? `
+              <button 
+                class="btn btn-primary"
+                id="btn-pay-rent-online"
+                onclick="window.triggerRazorpayWebPayment('${activeBooking.id}', ${unpaidInvoice ? unpaidInvoice.total_payable_paise / 100 : rentAmount}, '${currentUserProfile.id}', '${roomTitle}', '${unpaidInvoice?.id || ''}')"
+                style="width: 100%; justify-content: center; padding: 14px; font-size: 15px; font-weight: 700;"
+              >
+                <i class="fa-solid fa-shield-halved"></i> Pay Monthly Rent (Razorpay Gateway)
+              </button>
+            ` : `
+              <div style="display: flex; align-items: center; gap: 10px; color: var(--accent); font-weight: 600; font-size: 14px;">
+                <i class="fa-solid fa-circle-check fa-lg"></i> Your rent for this billing cycle is settled. Next invoice due on 5th of next month.
+              </div>
+            `}
+          </div>
+        `}
+
+        <!-- Past Payment Transactions Table -->
+        <div class="glass-card" style="padding: 24px;">
+          <h3 style="font-size: 17px; font-weight: 700; margin-bottom: 16px;">
+            <i class="fa-solid fa-clock-rotate-left"></i> Payment History & Verified Receipts
+          </h3>
+          <div style="overflow-x: auto;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+              <thead>
+                <tr style="border-bottom: 1px solid var(--border-glass); text-align: left; color: var(--text-muted);">
+                  <th style="padding: 10px 8px;">Transaction Ref</th>
+                  <th style="padding: 10px 8px;">Description</th>
+                  <th style="padding: 10px 8px;">Amount</th>
+                  <th style="padding: 10px 8px;">Status</th>
+                  <th style="padding: 10px 8px;">Date</th>
+                  <th style="padding: 10px 8px;">Receipt</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(!payments || payments.length === 0) ? `
+                  <tr><td colSpan="6" style="padding: 24px; text-align: center; color: var(--text-muted);">No payment receipts on record yet.</td></tr>
+                ` : payments.map(p => `
+                  <tr style="border-bottom: 1px solid var(--border-glass);">
+                    <td style="padding: 12px 8px; font-family: monospace; font-weight: 600;">${p.razorpay_id || p.id.substring(0, 8)}</td>
+                    <td style="padding: 12px 8px;">${p.receipt || 'Rent Payment'}</td>
+                    <td style="padding: 12px 8px; font-weight: 700; color: var(--text-primary);">₹${(p.amount || 0).toLocaleString('en-IN')}</td>
+                    <td style="padding: 12px 8px;">
+                      <span style="padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; background: ${p.status === 'Successful' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)'}; color: ${p.status === 'Successful' ? 'var(--accent)' : 'var(--danger)'};">
+                        ${p.status}
+                      </span>
+                    </td>
+                    <td style="padding: 12px 8px; color: var(--text-muted);">${new Date(p.created_at).toLocaleDateString()}</td>
+                    <td style="padding: 12px 8px;">
+                      <button 
+                        class="btn btn-secondary" 
+                        style="padding: 4px 10px; font-size: 11px; margin: 0;"
+                        onclick='window.showPaymentReceiptModal(${JSON.stringify(p).replace(/'/g, "&apos;")})'
+                      >
+                        <i class="fa-solid fa-receipt"></i> View Receipt
+                      </button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    pane.innerHTML = `<p style="color: var(--primary);">Failed to load invoices: ${err.message}</p>`;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 15. OWNER RENT & BANK SETTLEMENTS VIEW
+// ----------------------------------------------------------------------------
+async function loadOwnerSettlementsView(pane) {
+  const client = db || window.db;
+  if (!client || !currentUserProfile) return;
+
+  try {
+    // 1. Fetch Owner Bank Account
+    const { data: bankAccount } = await client
+      .from('owner_payment_accounts')
+      .select('*')
+      .eq('owner_id', currentUserProfile.id)
+      .maybeSingle();
+
+    // 2. Fetch Owner's Bookings and Rooms
+    const { data: bookings } = await client
+      .from('bookings')
+      .select('*, rooms(*), users!bookings_student_id_fkey(*)')
+      .eq('owner_id', currentUserProfile.id);
+
+    // 3. Fetch Owner Settlements
+    const { data: settlements } = await client
+      .from('owner_settlements')
+      .select('*')
+      .eq('owner_id', currentUserProfile.id)
+      .order('created_at', { ascending: false });
+
+    // Aggregate Metrics
+    let totalCollected = 0;
+    (bookings || []).forEach(b => {
+      if (b.status === 'Active' || b.status === 'Completed') {
+        totalCollected += (b.rent || 0);
+      }
+    });
+
+    let totalSettled = 0;
+    let pendingSettlements = 0;
+    let totalCommissionDeducted = 0;
+
+    (settlements || []).forEach(s => {
+      const net = s.net_payable_paise ? s.net_payable_paise / 100 : 0;
+      const comm = s.commission_amount_paise ? s.commission_amount_paise / 100 : 0;
+      totalCommissionDeducted += comm;
+
+      if (s.status === 'Completed') {
+        totalSettled += net;
+      } else if (s.status === 'Pending' || s.status === 'Processing') {
+        pendingSettlements += net;
+      }
+    });
+
+    const isVerified = bankAccount?.onboarding_status === 'Verified' || bankAccount?.onboarding_status === 'Payouts Enabled';
+
+    pane.innerHTML = `
+      <div style="display: flex; flex-direction: column; gap: 24px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div>
+            <h2 style="font-size: 24px; font-weight: 700; color: var(--text-primary); margin-bottom: 4px;">
+              🏦 Rent Collection & Bank Settlements
+            </h2>
+            <p style="font-size: 13px; color: var(--text-muted); margin: 0;">
+              Manage your linked bank account, track tenant rent dues, and inspect automated Razorpay Route settlements.
+            </p>
+          </div>
+        </div>
+
+        <!-- 1. Bank Account Onboarding Card -->
+        <div class="glass-card" style="padding: 22px; border-left: 4px solid ${isVerified ? 'var(--accent)' : 'var(--warning)'};">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;">
+            <div>
+              <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted); font-weight: 700;">
+                REGISTERED SETTLEMENT ACCOUNT
+              </span>
+              <h3 style="font-size: 18px; font-weight: 800; margin-top: 4px;">
+                ${bankAccount ? bankAccount.bank_name : 'No Bank Account Registered'}
+              </h3>
+            </div>
+            <span class="badge" style="background: ${isVerified ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'}; color: ${isVerified ? 'var(--accent)' : 'var(--warning)'}; font-weight: 700; padding: 6px 14px; border-radius: 20px;">
+              ${bankAccount ? bankAccount.onboarding_status.toUpperCase() : 'ACTION REQUIRED'}
+            </span>
+          </div>
+
+          ${bankAccount ? `
+            <p style="font-size: 13px; color: var(--text-muted); margin: 4px 0 16px 0;">
+              <strong>Beneficiary:</strong> ${bankAccount.account_holder_name} | 
+              <strong>Account:</strong> ${bankAccount.account_number_masked} | 
+              <strong>IFSC:</strong> ${bankAccount.ifsc_code}
+            </p>
+          ` : `
+            <p style="font-size: 13px; color: var(--text-muted); margin: 4px 0 16px 0;">
+              You must register a valid bank account to receive automated rent settlements directly via Razorpay Route.
+            </p>
+          `}
+
+          <button 
+            class="btn btn-secondary" 
+            onclick="window.openOwnerBankModal('${bankAccount ? bankAccount.account_holder_name : currentUserProfile.name}', '${bankAccount ? bankAccount.bank_name : ''}', '${bankAccount ? bankAccount.ifsc_code : ''}')"
+            style="padding: 8px 18px; font-size: 13px;"
+          >
+            <i class="fa-solid fa-building-columns"></i> ${bankAccount ? 'Update Bank Details' : 'Register Bank Account for Payouts'}
+          </button>
+        </div>
+
+        <!-- 2. Financial Overview Cards Grid -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px;">
+          <div class="glass-card" style="padding: 20px;">
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 700;">TOTAL RENT COLLECTED</span>
+            <h3 style="font-size: 24px; font-weight: 800; color: var(--text-primary); margin-top: 6px;">₹${totalCollected.toLocaleString('en-IN')}</h3>
+            <span style="font-size: 11px; color: var(--accent);">From active tenants</span>
+          </div>
+          <div class="glass-card" style="padding: 20px;">
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 700;">SETTLED TO BANK</span>
+            <h3 style="font-size: 24px; font-weight: 800; color: var(--accent); margin-top: 6px;">₹${totalSettled.toLocaleString('en-IN')}</h3>
+            <span style="font-size: 11px; color: var(--text-muted);">Transferred successfully</span>
+          </div>
+          <div class="glass-card" style="padding: 20px;">
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 700;">PENDING SETTLEMENTS</span>
+            <h3 style="font-size: 24px; font-weight: 800; color: var(--warning); margin-top: 6px;">₹${pendingSettlements.toLocaleString('en-IN')}</h3>
+            <span style="font-size: 11px; color: var(--warning);">In-flight bank transfer</span>
+          </div>
+          <div class="glass-card" style="padding: 20px;">
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 700;">PLATFORM FEE (5%)</span>
+            <h3 style="font-size: 24px; font-weight: 800; color: var(--primary); margin-top: 6px;">₹${totalCommissionDeducted.toLocaleString('en-IN')}</h3>
+            <span style="font-size: 11px; color: var(--text-muted);">Transparent platform deduction</span>
+          </div>
+        </div>
+
+        <!-- 3. Active Tenants & Monthly Rent Dues -->
+        <div class="glass-card" style="padding: 24px;">
+          <h3 style="font-size: 17px; font-weight: 700; margin-bottom: 16px;">
+            <i class="fa-solid fa-users"></i> Active Tenants & Monthly Rent Status
+          </h3>
+          <div style="overflow-x: auto;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+              <thead>
+                <tr style="border-bottom: 1px solid var(--border-glass); text-align: left; color: var(--text-muted);">
+                  <th style="padding: 10px 8px;">Tenant</th>
+                  <th style="padding: 10px 8px;">Property</th>
+                  <th style="padding: 10px 8px;">Monthly Rent</th>
+                  <th style="padding: 10px 8px;">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(!bookings || bookings.length === 0) ? `
+                  <tr><td colSpan="4" style="padding: 20px; text-align: center; color: var(--text-muted);">No active tenants registered.</td></tr>
+                ` : bookings.filter(b => b.status === 'Active' || b.status === 'Confirmed').map(b => `
+                  <tr style="border-bottom: 1px solid var(--border-glass);">
+                    <td style="padding: 12px 8px; font-weight: 600;">${b.users?.name || 'Student'}</td>
+                    <td style="padding: 12px 8px;">${b.rooms?.title || 'Accommodation'}</td>
+                    <td style="padding: 12px 8px; font-weight: 700;">₹${(b.rent || 0).toLocaleString('en-IN')}</td>
+                    <td style="padding: 12px 8px;">
+                      <span style="padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; background: rgba(16, 185, 129, 0.12); color: var(--accent);">
+                        ACTIVE TENANT
+                      </span>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 4. Settlements Ledger Table -->
+        <div class="glass-card" style="padding: 24px;">
+          <h3 style="font-size: 17px; font-weight: 700; margin-bottom: 16px;">
+            <i class="fa-solid fa-receipt"></i> Bank Settlements Ledger
+          </h3>
+          <div style="overflow-x: auto;">
+            <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+              <thead>
+                <tr style="border-bottom: 1px solid var(--border-glass); text-align: left; color: var(--text-muted);">
+                  <th style="padding: 10px 8px;">Settlement Ref</th>
+                  <th style="padding: 10px 8px;">Gross Rent</th>
+                  <th style="padding: 10px 8px;">Commission</th>
+                  <th style="padding: 10px 8px;">Net Payout</th>
+                  <th style="padding: 10px 8px;">Status</th>
+                  <th style="padding: 10px 8px;">Bank UTR</th>
+                  <th style="padding: 10px 8px;">Date</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(!settlements || settlements.length === 0) ? `
+                  <tr><td colSpan="7" style="padding: 24px; text-align: center; color: var(--text-muted);">No settlements processed yet.</td></tr>
+                ` : settlements.map(s => `
+                  <tr style="border-bottom: 1px solid var(--border-glass);">
+                    <td style="padding: 12px 8px; font-family: monospace; font-weight: 600;">${s.settlement_number}</td>
+                    <td style="padding: 12px 8px;">₹${(s.gross_amount_paise / 100).toLocaleString('en-IN')}</td>
+                    <td style="padding: 12px 8px; color: var(--primary);">-₹${(s.commission_amount_paise / 100).toLocaleString('en-IN')}</td>
+                    <td style="padding: 12px 8px; font-weight: 700; color: var(--accent);">₹${(s.net_payable_paise / 100).toLocaleString('en-IN')}</td>
+                    <td style="padding: 12px 8px;">
+                      <span style="padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; background: ${s.status === 'Completed' ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)'}; color: ${s.status === 'Completed' ? 'var(--accent)' : 'var(--warning)'};">
+                        ${s.status}
+                      </span>
+                    </td>
+                    <td style="padding: 12px 8px; font-family: monospace;">${s.bank_utr || '—'}</td>
+                    <td style="padding: 12px 8px; color: var(--text-muted);">${new Date(s.created_at).toLocaleDateString()}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    pane.innerHTML = `<p style="color: var(--primary);">Failed to load settlements: ${err.message}</p>`;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// 16. OWNER BANK REGISTRATION MODAL
+// ----------------------------------------------------------------------------
+window.openOwnerBankModal = function(currName, currBank, currIfsc) {
+  let modal = document.getElementById('owner-bank-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'owner-bank-modal';
+    modal.className = 'modal-overlay';
+    document.body.appendChild(modal);
+  }
+
+  modal.innerHTML = `
+    <div class="glass-card modal-content" style="max-width: 440px; padding: 26px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+        <h3 style="font-size: 18px; font-weight: 700; margin: 0;"><i class="fa-solid fa-building-columns"></i> Link Bank Account</h3>
+        <button class="modal-close" onclick="document.getElementById('owner-bank-modal').style.display='none'"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 18px;">
+        Student rent payments will be routed directly into this verified account via Razorpay Route.
+      </p>
+
+      <form id="owner-bank-form" style="display: flex; flex-direction: column; gap: 14px;">
+        <div class="input-group">
+          <label style="font-size: 12px; font-weight: 600;">Account Holder Legal Name</label>
+          <input type="text" id="obm-name" value="${currName || ''}" required placeholder="Full Name as per Bank" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-glass);">
+        </div>
+        <div class="input-group">
+          <label style="font-size: 12px; font-weight: 600;">Bank Name</label>
+          <input type="text" id="obm-bank" value="${currBank || ''}" required placeholder="e.g. HDFC Bank, SBI" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-glass);">
+        </div>
+        <div class="input-group">
+          <label style="font-size: 12px; font-weight: 600;">Bank Account Number</label>
+          <input type="password" id="obm-acc" required placeholder="9 to 18 digits" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-glass);">
+        </div>
+        <div class="input-group">
+          <label style="font-size: 12px; font-weight: 600;">Confirm Account Number</label>
+          <input type="text" id="obm-acc-confirm" required placeholder="Re-enter Account Number" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-glass);">
+        </div>
+        <div class="input-group">
+          <label style="font-size: 12px; font-weight: 600;">IFSC Code</label>
+          <input type="text" id="obm-ifsc" value="${currIfsc || ''}" required placeholder="e.g. HDFC0001234" style="text-transform: uppercase; width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-glass);">
+        </div>
+        <button type="submit" id="obm-submit-btn" class="btn btn-primary" style="width: 100%; justify-content: center; padding: 12px; margin-top: 10px;">
+          Save & Verify Bank Account
+        </button>
+      </form>
+    </div>
+  `;
+
+  modal.style.display = 'flex';
+
+  document.getElementById('owner-bank-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('obm-name').value.trim();
+    const bank = document.getElementById('obm-bank').value.trim();
+    const acc = document.getElementById('obm-acc').value.trim();
+    const accConfirm = document.getElementById('obm-acc-confirm').value.trim();
+    const ifsc = document.getElementById('obm-ifsc').value.trim().toUpperCase();
+
+    if (acc !== accConfirm) {
+      alert("Bank account numbers do not match.");
       return;
     }
 
-    // Fetch owner names
-    const ownerIds = [...new Set((requests || []).map(r => r.owner_id))];
-    const ownerMap = {};
-    if (ownerIds.length > 0) {
-      const { data: owners } = await db.from('users').select('id, name, email').in('id', ownerIds);
-      (owners || []).forEach(o => { ownerMap[o.id] = o; });
+    const btn = document.getElementById('obm-submit-btn');
+    btn.disabled = true;
+    btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Verifying with Payment Provider...`;
+
+    try {
+      const client = db || window.db;
+      const res = await client.functions.invoke('owner-bank-onboarding', {
+        body: {
+          accountHolderName: name,
+          bankName: bank,
+          accountNumber: acc,
+          ifscCode: ifsc
+        }
+      });
+
+      if (res.data?.success) {
+        alert("✅ Bank account registered and verified successfully!");
+        modal.style.display = 'none';
+        renderActiveView('owner-settlements');
+      } else {
+        alert("Registration error: " + (res.data?.error || res.error?.message || "Verification failed"));
+      }
+    } catch (err) {
+      alert("Error linking bank account: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = 'Save & Verify Bank Account';
     }
+  });
+};
 
-    const pending = (requests || []).filter(r => r.status === 'pending');
-    const processed = (requests || []).filter(r => r.status !== 'pending');
-
-    pane.innerHTML = `
-      <div style="display:flex; flex-direction:column; gap:24px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-          <div>
-            <h2 style="font-size:22px;"><i class="fa-solid fa-shield-halved" style="color:var(--primary); margin-right:10px;"></i>Admin Portal</h2>
-            <p style="color:var(--text-muted); font-size:14px; margin-top:4px;">Approve Student/Owner KYC document submissions &amp; process room deletion requests.</p>
-          </div>
-          <div style="display:flex; gap:10px;">
-            <span style="background:rgba(255,152,0,0.1); color:#ff9800; border:1px solid rgba(255,152,0,0.3); padding:8px 16px; border-radius:20px; font-size:13px; font-weight:700;"><i class="fa-solid fa-id-card"></i> ${pendingKyc.length} Pending KYC</span>
-            <span style="background:rgba(46,125,50,0.08); color:var(--green); border:1px solid rgba(46,125,50,0.2); padding:8px 16px; border-radius:20px; font-size:13px; font-weight:700;"><i class="fa-solid fa-circle-check"></i> ${approvedKyc.length} Verified Users</span>
-          </div>
-        </div>
-
-        <!-- Student & Owner KYC Verifications Section -->
-        <div>
-          <h3 style="font-size:16px; margin-bottom:14px;"><i class="fa-solid fa-user-shield" style="color:var(--primary); margin-right:8px;"></i>⏳ Pending Student &amp; Owner KYC Verifications</h3>
-          ${pendingKyc.length === 0 ? `
-            <div style="text-align:center; padding:30px; border:1px dashed var(--border-glass); border-radius:14px; background:#fff;">
-              <i class="fa-solid fa-user-check fa-2x" style="color:var(--green); margin-bottom:10px;"></i>
-              <p style="color:var(--text-muted); font-size:13px;">No pending KYC document submissions. All users are verified!</p>
-            </div>
-          ` : `
-            <div style="display:flex; flex-direction:column; gap:14px;">
-              ${pendingKyc.map(u => `
-                <div class="ticket-row-card" style="border-left:4px solid #ff9800; background:#fff; padding:20px; border-radius:14px; border:1px solid var(--border-glass);">
-                  <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
-                    <div>
-                      <h4 style="font-size:16px; margin:0;">${u.name} <span class="badge" style="font-size:11px; padding:3px 8px; margin-left:6px; background:rgba(0,0,0,0.05);">${(u.role || 'student').toUpperCase()}</span></h4>
-                      <p style="font-size:12px; color:var(--text-muted); margin-top:3px;"><i class="fa-solid fa-envelope"></i> ${u.email} | <i class="fa-solid fa-phone"></i> ${u.phone || 'N/A'}</p>
-                    </div>
-                    <span style="font-size:11px; color:#ff9800; background:rgba(255,152,0,0.1); border:1px solid rgba(255,152,0,0.3); padding:4px 12px; border-radius:20px; font-weight:600;">⏳ Verification Pending</span>
-                  </div>
-                  <div style="background:#fafafa; border-radius:10px; padding:12px; margin-bottom:14px; border:1px solid rgba(0,0,0,0.06);">
-                    <strong style="font-size:12px; color:var(--text-muted); display:block; margin-bottom:8px;">Uploaded Document Attachments (${(u.verification_docs || []).length}):</strong>
-                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
-                      ${(u.verification_docs || []).map((doc, idx) => `
-                        <a href="${doc}" target="_blank" style="font-size:12px; text-decoration:none; padding:6px 12px; background:#fff; border:1px solid rgba(0,0,0,0.1); border-radius:8px; color:var(--primary); font-weight:600; display:inline-flex; align-items:center; gap:6px;">
-                          <i class="fa-solid fa-file-shield"></i> View Document #${idx + 1}
-                        </a>
-                      `).join('')}
-                    </div>
-                  </div>
-                  <div style="display:flex; gap:10px;">
-                    <button class="btn kyc-approve-btn" data-user-id="${u.id}" style="flex:1; justify-content:center; background:rgba(46,125,50,0.1); color:var(--green); border:1px solid rgba(46,125,50,0.25); border-radius:10px; padding:10px; font-weight:700; font-size:13px;">
-                      <i class="fa-solid fa-circle-check"></i> Approve KYC &amp; Issue Badge
-                    </button>
-                    <button class="btn kyc-reject-btn" data-user-id="${u.id}" style="flex:1; justify-content:center; background:rgba(211,47,47,0.08); color:var(--primary); border:1px solid rgba(211,47,47,0.2); border-radius:10px; padding:10px; font-weight:700; font-size:13px;">
-                      <i class="fa-solid fa-circle-xmark"></i> Reject KYC
-                    </button>
-                  </div>
-                </div>
-              `).join('')}
-            </div>
-          `}
-        </div>
-
-        <div>
-          <h3 style="font-size:16px; margin-bottom:14px;"><i class="fa-solid fa-trash-can" style="color:var(--primary); margin-right:8px;"></i>⏳ Pending Room Deletion Requests</h3>
-          ${pending.length === 0 ? `
-            <div style="text-align:center; padding:30px; border:1px dashed var(--border-glass); border-radius:14px; background:#fff;">
-              <i class="fa-solid fa-circle-check fa-2x" style="color:var(--green); margin-bottom:10px;"></i>
-              <p style="color:var(--text-muted); font-size:13px;">No pending deletion requests. All clear!</p>
-            </div>
-          ` : `
-            <div style="display:flex; flex-direction:column; gap:14px;">
-              ${pending.map(req => {
-                const owner = ownerMap[req.owner_id] || {};
-                return `
-                  <div class="ticket-row-card" style="border-left:4px solid #ff9800; background:#fff; padding:20px; border-radius:14px; border:1px solid var(--border-glass);">
-                    <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
-                      <div>
-                        <h3 style="font-size:16px; margin:0;">${req.room_title}</h3>
-                        <p style="font-size:12px; color:var(--text-muted); margin-top:4px;"><i class="fa-solid fa-map-pin"></i> ${req.room_address}</p>
-                        <p style="font-size:12px; color:var(--text-muted); margin-top:2px;"><i class="fa-solid fa-user"></i> ${owner.name || 'Owner'} (${owner.email || ''})</p>
-                      </div>
-                      <span style="font-size:11px; color:#ff9800; background:rgba(255,152,0,0.1); border:1px solid rgba(255,152,0,0.3); padding:4px 12px; border-radius:20px; font-weight:600;">⏳ Pending</span>
-                    </div>
-                    <div style="background:#fafafa; border-radius:8px; padding:12px; font-size:13px; margin-bottom:14px; border:1px solid rgba(0,0,0,0.06);"><strong>Reason:</strong> ${req.reason}</div>
-                    <p style="font-size:11px; color:var(--text-muted); margin-bottom:14px;"><i class="fa-solid fa-clock"></i> ${new Date(req.created_at).toLocaleString('en-IN')}</p>
-                    <div class="input-group" style="margin-bottom:12px;">
-                      <input type="text" id="note-${req.id}" placeholder="Admin note (optional, shown to owner)..." style="width:100%; padding:10px 14px; border:1px solid rgba(0,0,0,0.12); border-radius:10px; font-size:13px; box-sizing:border-box; font-family:inherit;">
-                    </div>
-                    <div style="display:flex; gap:10px;">
-                      <button class="btn admin-approve-btn" data-req-id="${req.id}" data-room-id="${req.room_id}" style="flex:1; justify-content:center; background:rgba(46,125,50,0.1); color:var(--green); border:1px solid rgba(46,125,50,0.25); border-radius:10px; padding:12px; font-weight:700;">
-                        <i class="fa-solid fa-circle-check"></i> Approve &amp; Delete Room
-                      </button>
-                      <button class="btn admin-reject-btn" data-req-id="${req.id}" style="flex:1; justify-content:center; background:rgba(211,47,47,0.08); color:var(--primary); border:1px solid rgba(211,47,47,0.2); border-radius:10px; padding:12px; font-weight:700;">
-                        <i class="fa-solid fa-circle-xmark"></i> Reject Request
-                      </button>
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `}
-        </div>
-
-        ${processed.length > 0 ? `
-          <div>
-            <h3 style="font-size:16px; margin-bottom:14px; color:var(--text-muted);">📋 Processed History</h3>
-            <div style="display:flex; flex-direction:column; gap:10px;">
-              ${processed.map(req => {
-                const isApproved = req.status === 'approved';
-                const owner = ownerMap[req.owner_id] || {};
-                return `<div style="padding:16px 20px; background:${isApproved ? 'rgba(46,125,50,0.04)' : 'rgba(211,47,47,0.03)'}; border:1px solid ${isApproved ? 'rgba(46,125,50,0.15)' : 'rgba(211,47,47,0.12)'}; border-radius:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                  <div>
-                    <p style="font-size:14px; font-weight:600; margin:0;">${req.room_title}</p>
-                    <p style="font-size:11px; color:var(--text-muted); margin-top:2px;">${owner.name || ''} • ${new Date(req.created_at).toLocaleDateString('en-IN')}</p>
-                  </div>
-                  <span style="font-size:12px; color:${isApproved ? 'var(--green)' : 'var(--primary)'}; font-weight:700;"><i class="fa-solid ${isApproved ? 'fa-circle-check' : 'fa-circle-xmark'}"></i> ${isApproved ? 'Approved' : 'Rejected'}</span>
-                </div>`;
-              }).join('')}
-            </div>
-          </div>
-        ` : ''}
-      </div>
-    `;
-
-    // KYC Approve Event Listeners
-    document.querySelectorAll('.kyc-approve-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const userId = btn.dataset.userId;
-        btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Approving...';
-        try {
-          const targetUser = (allUsers || []).find(u => u.id === userId) || {};
-          const updatedScore = Math.min(100, (targetUser.trust_score || 85) + 15);
-          await db.from('users').update({ verified: true, trust_score: updatedScore }).eq('id', userId);
-          showToast('🎉 KYC Approved & Verified Badge Issued!', 'success');
-          renderAdminQueue();
-        } catch (e) {
-          alert('KYC approval error: ' + e.message);
-        }
-      });
-    });
-
-    // KYC Reject Event Listeners
-    document.querySelectorAll('.kyc-reject-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const userId = btn.dataset.userId;
-        btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Rejecting...';
-        try {
-          await db.from('users').update({ verification_docs: [], verified: false }).eq('id', userId);
-          showToast('KYC rejected & cleared.', 'info');
-          renderAdminQueue();
-        } catch (e) {
-          alert('KYC rejection error: ' + e.message);
-        }
-      });
-    });
-
-    // Approve Deletion
-    document.querySelectorAll('.admin-approve-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const reqId = btn.dataset.reqId;
-        const roomId = btn.dataset.roomId;
-        const note = document.getElementById(`note-${reqId}`)?.value.trim() || 'Deletion approved by admin.';
-        if (!confirm('Approve deletion? The room will be PERMANENTLY removed from the database.')) return;
-        btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Processing...';
-        document.querySelector(`.admin-reject-btn[data-req-id="${reqId}"]`).disabled = true;
-        await db.from('deletion_requests').update({ status: 'approved', admin_notes: note, processed_at: new Date().toISOString() }).eq('id', reqId);
-        const { error } = await db.from('rooms').delete().eq('id', roomId);
-        if (error) alert(`Room deletion failed: ${error.message}`);
-        else showToast('✅ Room permanently deleted.', 'success');
-        renderAdminQueue();
-      });
-    });
-
-    // Reject Deletion
-    document.querySelectorAll('.admin-reject-btn').forEach(btn => {
-      btn.addEventListener('click', async () => {
-        const reqId = btn.dataset.reqId;
-        const note = document.getElementById(`note-${reqId}`)?.value.trim() || 'Request rejected by admin.';
-        btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Rejecting...';
-        document.querySelector(`.admin-approve-btn[data-req-id="${reqId}"]`).disabled = true;
-        await db.from('deletion_requests').update({ status: 'rejected', admin_notes: note, processed_at: new Date().toISOString() }).eq('id', reqId);
-        showToast('Request rejected. Owner notified.', 'info');
-        renderAdminQueue();
-      });
-    });
+// ----------------------------------------------------------------------------
+// 17. OFFICIAL PAYMENT RECEIPT MODAL
+// ----------------------------------------------------------------------------
+window.showPaymentReceiptModal = function(payment) {
+  let modal = document.getElementById('payment-receipt-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'payment-receipt-modal';
+    modal.className = 'modal-overlay';
+    document.body.appendChild(modal);
   }
 
-  await renderAdminQueue();
+  const pId = payment.razorpay_id || payment.id;
+  const amt = (payment.amount || 0).toLocaleString('en-IN');
+  const dateStr = new Date(payment.created_at || Date.now()).toLocaleString();
 
-  // Real-time subscription
-  _adminDeletionSubscription = db
-    .channel('admin-deletion-realtime')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'deletion_requests' }, () => { renderAdminQueue(); })
-    .subscribe();
-}
+  modal.innerHTML = `
+    <div class="glass-card modal-content" style="max-width: 480px; padding: 30px; background: #ffffff; color: #1e293b;">
+      <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px dashed #e2e8f0; padding-bottom: 16px; margin-bottom: 20px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <i class="fa-solid fa-hotel" style="color: #D32F2F; font-size: 22px;"></i>
+          <span style="font-weight: 800; font-size: 20px; letter-spacing: -0.5px;">Campus<span style="color: #D32F2F;">Stay</span></span>
+        </div>
+        <button class="modal-close" onclick="document.getElementById('payment-receipt-modal').style.display='none'"><i class="fa-solid fa-xmark"></i></button>
+      </div>
 
-// -----------------------------------------
-// RAZORPAY WEB PAYMENT GATEWAY INTEGRATION
-// -----------------------------------------
-window.triggerRazorpayWebPayment = async function(bookingId, amount, studentId, roomTitle) {
+      <div style="text-align: center; margin-bottom: 24px;">
+        <div style="width: 50px; height: 50px; background: rgba(16, 185, 129, 0.12); color: #10b981; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 24px; margin-bottom: 10px;">
+          <i class="fa-solid fa-check"></i>
+        </div>
+        <h3 style="font-size: 20px; font-weight: 800; margin: 0; color: #0f172a;">Rent Payment Receipt</h3>
+        <p style="font-size: 12px; color: #64748b; margin-top: 4px;">Verified Razorpay Transaction</p>
+      </div>
+
+      <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 24px; font-size: 13px;">
+        <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+          <span style="color: #64748b;">Transaction ID:</span>
+          <strong style="font-family: monospace;">${pId}</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+          <span style="color: #64748b;">Description:</span>
+          <strong>${payment.receipt || 'Monthly Hostel Rent'}</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+          <span style="color: #64748b;">Payment Method:</span>
+          <strong>${payment.method || 'Razorpay Gateway'}</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+          <span style="color: #64748b;">Payment Date:</span>
+          <strong>${dateStr}</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
+          <span style="color: #64748b;">Status:</span>
+          <strong style="color: #10b981;">● ${payment.status || 'Successful'}</strong>
+        </div>
+        <hr style="border: 0; border-top: 1px dashed #cbd5e1; margin: 12px 0;">
+        <div style="display: flex; justify-content: space-between; font-size: 16px; font-weight: 800;">
+          <span>Total Amount Paid:</span>
+          <span style="color: #D32F2F;">₹${amt}</span>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 10px;">
+        <button class="btn btn-secondary" onclick="window.print()" style="flex: 1; justify-content: center;">
+          <i class="fa-solid fa-print"></i> Print Receipt
+        </button>
+        <button class="btn btn-primary" onclick="document.getElementById('payment-receipt-modal').style.display='none'" style="flex: 1; justify-content: center;">
+          Done
+        </button>
+      </div>
+    </div>
+  `;
+
+  modal.style.display = 'flex';
+};
+
+// ----------------------------------------------------------------------------
+// 18. RAZORPAY WEB PAYMENT GATEWAY INTEGRATION
+// ----------------------------------------------------------------------------
+window.triggerRazorpayWebPayment = async function(bookingId, amount, studentId, roomTitle, invoiceId) {
   if (typeof Razorpay === 'undefined') {
     alert('Razorpay Payment Gateway SDK loading... Please retry in a moment.');
     return;
   }
 
+  const client = db || window.db;
+  let orderId = null;
+  let attemptId = null;
+  let reservationToken = null;
+  let keyId = "rzp_test_campusstay";
+
+  // 1. Authoritative order generation via Supabase Edge Function
+  if (client?.functions) {
+    try {
+      const { data: orderRes, error: orderErr } = await client.functions.invoke('create-razorpay-order', {
+        body: { bookingId, invoiceId, amount }
+      });
+      if (!orderErr && orderRes?.orderId) {
+        orderId = orderRes.orderId;
+        attemptId = orderRes.attemptId;
+        reservationToken = orderRes.reservationToken;
+        if (orderRes.invoiceId) invoiceId = orderRes.invoiceId;
+        if (orderRes.keyId) keyId = orderRes.keyId;
+      }
+    } catch (e) {
+      console.error("Edge function order generation error:", e);
+      alert("Unable to initiate secure checkout session. Please try again.");
+      return;
+    }
+  }
+
+  if (!orderId || !attemptId || !reservationToken) {
+    alert("Checkout reservation failed. Please refresh and retry.");
+    return;
+  }
+
   const options = {
-    "key": "rzp_test_campusstay",
-    "amount": amount * 100, // Amount in paise
+    "key": keyId,
+    "amount": Math.round(amount * 100), // Amount in paise
     "currency": "INR",
     "name": "CampusStay Accommodation",
-    "description": "Payment for " + (roomTitle || "Room Rent / Deposit"),
+    "description": "Rent Payment - " + (roomTitle || "Hostel"),
+    "order_id": orderId,
     "handler": async function (response) {
-      const razorpayId = response.razorpay_payment_id || 'pay_' + Date.now();
+      const razorpayId = response.razorpay_payment_id;
+      const razorpayOrderId = response.razorpay_order_id || orderId;
+      const razorpaySignature = response.razorpay_signature;
+
       try {
-        if (window.supabase) {
-          await window.supabase.from('payments').insert({
-            booking_id: bookingId,
-            student_id: studentId,
-            amount: amount,
-            method: 'Razorpay Gateway',
-            status: 'Successful',
-            razorpay_id: razorpayId,
-            receipt: 'Web Rent Payment - ' + (roomTitle || 'Room')
-          });
-          await window.supabase.from('bookings').update({ status: 'Active' }).eq('id', bookingId);
+        // 2. Authoritative cryptographic signature verification via Edge Function
+        const { data: verifyRes, error: verifyErr } = await client.functions.invoke('verify-razorpay-payment', {
+          body: {
+            attemptId,
+            reservationToken,
+            bookingId,
+            invoiceId,
+            razorpayOrderId,
+            razorpayPaymentId: razorpayId,
+            razorpaySignature,
+            method: 'Razorpay Gateway'
+          }
+        });
+
+        if (verifyErr || !verifyRes?.verified) {
+          throw new Error(verifyErr?.message || "Payment verification failed");
         }
-        alert('🎉 Payment Successful! Transaction ID: ' + razorpayId);
+
+        // Show official receipt modal
+        window.showPaymentReceiptModal({
+          razorpay_id: razorpayId,
+          amount: amount,
+          receipt: 'Monthly Rent - ' + (roomTitle || 'Room'),
+          method: 'Razorpay Gateway',
+          status: 'Successful',
+          created_at: new Date().toISOString()
+        });
+
+        // Refresh views
+        renderActiveView(currentActiveTab);
+
       } catch (err) {
         console.error("Payment recording error:", err);
-        alert('Payment completed! Transaction ID: ' + razorpayId);
+        alert('Payment verification failed: ' + (err.message || 'Cryptographic signature could not be verified by backend.'));
       }
     },
     "prefill": {
-      "name": "CampusStay Student User",
-      "email": "student@campusstay.com"
+      "name": currentUserProfile?.name || "CampusStay Student",
+      "email": currentUserProfile?.email || "student@campusstay.com"
     },
     "theme": {
       "color": "#D32F2F"
@@ -3961,3 +4649,5 @@ window.triggerRazorpayWebPayment = async function(bookingId, amount, studentId, 
   const rzp = new Razorpay(options);
   rzp.open();
 };
+
+

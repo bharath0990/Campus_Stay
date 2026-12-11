@@ -15,7 +15,7 @@ serve(async (req) => {
 
   try {
     const url = new URL(req.url)
-    const path = url.pathname.split('/').pop()
+    const path = url.pathname.replace(/\/+$/, '').split('/').pop() || ''
 
     // 1. Initialise Supabase Client from inside the cluster environment
     const supabaseClient = createClient(

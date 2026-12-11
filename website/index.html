@@ -300,6 +300,9 @@
           <button class="btn btn-primary pay-simulate-btn" id="simulate-pay-btn">
             <i class="fa-solid fa-credit-card"></i> Pay Share via Razorpay
           </button>
+          <button class="btn pay-upi-btn" id="simulate-upi-btn" style="margin-top: 10px; width: 100%; border: 1.5px solid var(--primary, #D32F2F); color: var(--primary, #D32F2F); background: rgba(211,47,47,0.05); font-weight: 700; border-radius: 12px; padding: 12px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; transition: all 0.2s ease;">
+            <i class="fa-solid fa-qrcode"></i> Settle via UPI QR / Apps (Zero-Fee)
+          </button>
         </div>
       </div>
 
@@ -416,9 +419,9 @@
 
       <!-- Login Tab Panel -->
       <div id="login-tab" class="auth-panel">
-        <div class="segmented-control" id="login-role-selector" style="margin-bottom: 24px;">
-          <button class="segment-btn active" data-role="student">Student Account</button>
-          <button class="segment-btn" data-role="owner">Owner Account</button>
+        <div class="segmented-control" id="login-role-selector" style="margin-bottom: 16px;">
+          <button class="segment-btn active" data-role="student">Student</button>
+          <button class="segment-btn" data-role="owner">Owner</button>
         </div>
         <form id="login-form">
           <div class="input-group">

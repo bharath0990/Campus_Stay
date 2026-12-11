@@ -32,3 +32,11 @@ out/
 .flutter-plugins
 .flutter-plugins-dependencies
 .packages
+
+# Local backups, temp CLI state, and internal snapshots
+backups/
+.phase*_backup/
+supabase/.temp/
+supabase/config.toml.backup
+payment_function_review.txt
+gsd-template/

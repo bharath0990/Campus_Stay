@@ -470,7 +470,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                                           ),
                                           child: Center(
                                             child: Text(
-                                              '₹${(room.rent / 1000).toStringAsFixed(1)}k',
+                                              'â‚¹${(room.rent / 1000).toStringAsFixed(1)}k',
                                               style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
                                             ),
                                           ),
@@ -532,7 +532,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                                             ),
                                             const SizedBox(height: 4),
                                             Text(
-                                              '₹${_selectedMapRoom!.rent}/mo • ${_selectedMapRoom!.city}',
+                                              'â‚¹${_selectedMapRoom!.rent}/mo â€¢ ${_selectedMapRoom!.city}',
                                               style: TextStyle(color: Theme.of(context).primaryColor, fontWeight: FontWeight.bold, fontSize: 12),
                                             ),
                                             const SizedBox(height: 2),
@@ -711,7 +711,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        '📍 ${room.detailedAddress}',
+                                        'ðŸ“ ${room.detailedAddress}',
                                         style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.5)),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
@@ -740,7 +740,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.end,
                                   children: [
                                     Text(
-                                      '₹${room.rent}/mo',
+                                      'â‚¹${room.rent}/mo',
                                       style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Theme.of(context).primaryColor),
                                     ),
                                     const Text('Postgres Verified', style: TextStyle(fontSize: 10, color: Colors.grey)),
@@ -846,7 +846,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                           ),
                           ..._comparisonList.map((room) => Padding(
                             padding: const EdgeInsets.all(8.0),
-                            child: Text('₹${room.rent}', style: TextStyle(color: Theme.of(context).primaryColor, fontWeight: FontWeight.bold, fontSize: 13)),
+                            child: Text('â‚¹${room.rent}', style: TextStyle(color: Theme.of(context).primaryColor, fontWeight: FontWeight.bold, fontSize: 13)),
                           )),
                         ],
                       ),
@@ -983,7 +983,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
         }
         final bookings = snapshot.data ?? [];
         final activeBooking = bookings.firstWhere(
-          (b) => b.status == 'Active' || b.status == 'Confirmed',
+          (b) => b.status == 'Active' || b.status == 'Confirmed' || b.status == 'Exit Requested',
           orElse: () => bookings.isNotEmpty ? bookings.first : Booking(
             id: '', studentId: '', roomId: '', ownerId: '', status: 'None', 
             moveInDate: DateTime.now(), rentalAgreementUrl: '', rent: 0
@@ -1038,7 +1038,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'Your booking request for the room is pending. Please pay the security deposit of ₹${activeBooking.rent} to secure your room.',
+                        'Your booking request is pending owner approval. Please pay the security deposit to secure your room. The deposit amount is separate from your monthly rent.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 13, color: Colors.black54),
                       ),
@@ -1092,6 +1092,15 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           );
         }
 
+        // Exit Requested status — show exit pending screen
+        if (activeBooking.status == 'Exit Requested') {
+          return RoomExpensesScreen(
+            roomId: activeBooking.roomId,
+            currentUser: widget.user,
+            bookingId: activeBooking.id,
+          );
+        }
+
         // Active / Confirmed booking -> render the RoomExpensesScreen directly!
         return RoomExpensesScreen(
           roomId: activeBooking.roomId,
@@ -1140,7 +1149,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   return Card(
                     child: ListTile(
                       title: Text(t.issue),
-                      subtitle: Text('SLA Target: 24h • Status: ${t.status}'),
+                      subtitle: Text('SLA Target: 24h â€¢ Status: ${t.status}'),
                       trailing: Icon(
                         t.status == 'Resolved' ? Icons.check_circle : Icons.warning_amber_rounded,
                         color: t.status == 'Resolved' ? Colors.greenAccent : 
@@ -1278,10 +1287,10 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                           const SizedBox(width: 6),
                           Text(
                             _currentUser.verified 
-                                ? '✓ Verified Student Profile (Score: ${_currentUser.trustScore}%)' 
+                                ? 'âœ“ Verified Student Profile (Score: ${_currentUser.trustScore}%)' 
                                 : _currentUser.verificationDocs.isNotEmpty
-                                    ? '⏳ KYC Submitted - Awaiting Admin Approval'
-                                    : '⚠️ Verify Identity Now (Score: ${_currentUser.trustScore}%)',
+                                    ? 'â³ KYC Submitted - Awaiting Admin Approval'
+                                    : 'âš ï¸ Verify Identity Now (Score: ${_currentUser.trustScore}%)',
                             style: TextStyle(
                               color: _currentUser.verified 
                                   ? Colors.green.shade800 
@@ -1352,257 +1361,44 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
           ),
           const SizedBox(height: 32),
 
-          const Divider(height: 40),
-          const Text('Rent & Payments', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-
-          // Active Bookings & Due Rent Stream
-          StreamBuilder<List<Booking>>(
-            stream: Provider.of<SupabaseService>(context, listen: false).streamBookings(widget.user.uid, false),
-            builder: (context, bookingSnapshot) {
-              if (bookingSnapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              final bookings = bookingSnapshot.data ?? [];
-              final activeBookings = bookings.where((b) => b.status == 'Active').toList();
-
-              if (activeBookings.isEmpty) {
-                return Card(
-                  color: Colors.amber.shade50.withValues(alpha: 0.3),
-                  shape: RoundedRectangleBorder(
-                    side: BorderSide(color: Colors.amber.shade200, width: 1),
-                    borderRadius: BorderRadius.circular(12),
+          // Info card pointing to My Room tab for payments
+          Card(
+            color: Theme.of(context).primaryColor.withValues(alpha: 0.07),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: Theme.of(context).primaryColor.withValues(alpha: 0.25)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: Theme.of(context).primaryColor.withValues(alpha: 0.15),
+                    child: Icon(Icons.home_work_rounded, color: Theme.of(context).primaryColor, size: 22),
                   ),
-                  child: const Padding(
-                    padding: EdgeInsets.all(16.0),
-                    child: Row(
+                  const SizedBox(width: 14),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(Icons.info_outline, color: Colors.amber),
-                        SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            'No active bookings or monthly rent currently due. Browse properties to get started!',
-                            style: TextStyle(fontSize: 13, color: Colors.black87),
-                          ),
+                        Text(
+                          'Rent & Payments',
+                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        SizedBox(height: 3),
+                        Text(
+                          'All payment options, rent status, bill splits, and transaction history are now in the My Room tab.',
+                          style: TextStyle(fontSize: 11, color: Colors.black54),
                         ),
                       ],
                     ),
                   ),
-                );
-              }
-
-              final activeBooking = activeBookings.first;
-
-              // Check if payment was already made for this booking (simulated check)
-              return StreamBuilder<List<Map<String, dynamic>>>(
-                stream: Provider.of<PaymentService>(context, listen: false).streamPayments(widget.user.uid),
-                builder: (context, paymentSnapshot) {
-                  final payments = paymentSnapshot.data ?? [];
-                  
-                  // Check if there is a payment in this calendar month
-                  final now = DateTime.now();
-                  final rentPaidThisMonth = payments.any((p) {
-                    if (p['booking_id'] != activeBooking.id) return false;
-                    if (p['status'] != 'Successful') return false;
-                    final receipt = p['receipt']?.toString();
-                    if (receipt == null) return false;
-                    
-                    // Must be a rent payment (matches format 'Monthly Rent - [Month] [Year]') and NOT landlord bill
-                    if (!receipt.contains('Monthly Rent')) return false;
-
-                    final dateStr = p['created_at'] as String?;
-                    if (dateStr == null) return false;
-                    final pDate = DateTime.tryParse(dateStr);
-                    if (pDate == null) return false;
-                    return pDate.year == now.year && pDate.month == now.month;
-                  });
-
-                  return Card(
-                    elevation: 3,
-                    shape: RoundedRectangleBorder(
-                      side: BorderSide(color: Colors.grey.shade200),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(20.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text('MONTHLY RENT DUE', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey, fontSize: 11, letterSpacing: 1.0)),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: rentPaidThisMonth ? Colors.green.withValues(alpha: 0.15) : Colors.orange.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(30),
-                                ),
-                                child: Text(
-                                  rentPaidThisMonth ? 'PAID' : 'DUE',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                    color: rentPaidThisMonth ? Colors.green.shade800 : Colors.orange.shade800,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            '₹${activeBooking.rent} / month',
-                            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Rent due date: 5th of this month',
-                            style: TextStyle(fontSize: 12, color: Colors.grey),
-                          ),
-                          const SizedBox(height: 16),
-                          if (!rentPaidThisMonth) ...[
-                            SizedBox(
-                              width: double.infinity,
-                              height: 46,
-                              child: ElevatedButton.icon(
-                                onPressed: () {
-                                  showModalBottomSheet(
-                                    context: context,
-                                    isScrollControlled: true,
-                                    backgroundColor: Colors.transparent,
-                                    builder: (sheetCtx) {
-                                      return RazorpayCheckoutSheet(
-                                        amount: activeBooking.rent,
-                                        bookingId: activeBooking.id,
-                                        studentId: widget.user.uid,
-                                        paymentService: Provider.of<PaymentService>(context, listen: false),
-                                        onPaymentSuccess: (txId) async {
-                                          final client = Supabase.instance.client;
-                                          try {
-                                            await client.from('payments').update({
-                                              'receipt': 'Monthly Rent - ${_getMonthName(DateTime.now().month)} ${DateTime.now().year}',
-                                            }).eq('razorpay_id', txId);
-                                          } catch (e) {
-                                            debugPrint("Failed to update rent receipt: $e");
-                                          }
-                                          if (context.mounted) {
-                                            Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                builder: (_) => PaymentSuccessScreen(
-                                                  bookingId: activeBooking.id,
-                                                  amount: activeBooking.rent,
-                                                  transactionId: txId,
-                                                ),
-                                              ),
-                                            );
-                                          }
-                                        },
-                                      );
-                                    },
-                                  );
-                                },
-                                icon: const Icon(Icons.payment, size: 18),
-                                label: const Text('Pay Monthly Rent (Razorpay)'),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: Theme.of(context).primaryColor,
-                                  foregroundColor: Colors.white,
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                ),
-                              ),
-                            ),
-                          ] else ...[
-                            const Row(
-                              children: [
-                                Icon(Icons.check_circle_rounded, color: Colors.green, size: 18),
-                                SizedBox(width: 8),
-                                Text(
-                                  'Rent paid for this month. Thank you!',
-                                  style: TextStyle(fontSize: 13, color: Colors.green, fontWeight: FontWeight.bold),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-
-          // Transaction History list
-          const Text('Transaction History', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-
-          StreamBuilder<List<Map<String, dynamic>>>(
-            stream: Provider.of<PaymentService>(context, listen: false).streamPayments(widget.user.uid),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              final payments = snapshot.data ?? [];
-
-              if (payments.isEmpty) {
-                return Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.grey.shade200),
-                  ),
-                  child: const Center(
-                    child: Text(
-                      'No transaction history found.',
-                      style: TextStyle(color: Colors.grey, fontSize: 13),
-                    ),
-                  ),
-                );
-              }
-
-              return ListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: payments.length,
-                itemBuilder: (context, idx) {
-                  final p = payments[idx];
-                  final timestamp = DateTime.tryParse(p['created_at'] ?? '') ?? DateTime.now();
-                  final dateFormatted = "${timestamp.day}/${timestamp.month}/${timestamp.year}";
-
-                  return Card(
-                    margin: const EdgeInsets.symmetric(vertical: 6),
-                    elevation: 1,
-                    child: ListTile(
-                      leading: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.shade50,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(Icons.receipt_long_rounded, color: Colors.green.shade700, size: 20),
-                      ),
-                      title: Text(
-                        '₹${p['amount']} paid via ${p['method']}',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                      ),
-                      subtitle: Text(
-                        'Date: $dateFormatted • ID: ${p['razorpay_id']}',
-                        style: const TextStyle(fontSize: 11, color: Colors.grey),
-                      ),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.info_outline, size: 20),
-                        onPressed: () => _showReceiptDialog(context, p),
-                      ),
-                    ),
-                  );
-                },
-              );
-            },
+                ],
+              ),
+            ),
           ),
           const SizedBox(height: 32),
+
           SizedBox(
             width: double.infinity,
             height: 52,
@@ -1628,6 +1424,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
       ),
     );
   }
+
 
   void _saveProfile(AuthService authService) async {
     final usernameText = _usernameController.text.trim();
@@ -1732,7 +1529,7 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                   children: [
                     const Text('Amount Paid', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                     Text(
-                      '₹${payment['amount']}',
+                      'â‚¹${payment['amount']}',
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 18,
@@ -2548,8 +2345,8 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
 
                                   // Send Notification to User
                                   final msg = isOwner
-                                      ? "🎉 Congratulations! Your Landlord & Property verification has been approved by Admin. Your profile and room listings now display Verified Badges!"
-                                      : "🎉 Congratulations! Your Student KYC verification has been approved by Admin. You now display the Verified Student Badge!";
+                                      ? "ðŸŽ‰ Congratulations! Your Landlord & Property verification has been approved by Admin. Your profile and room listings now display Verified Badges!"
+                                      : "ðŸŽ‰ Congratulations! Your Student KYC verification has been approved by Admin. You now display the Verified Student Badge!";
                                   
                                   await db.createNotification(
                                     userId,

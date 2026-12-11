@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/models.dart';
@@ -19,6 +21,34 @@ class _LeaseAgreementScreenState extends State<LeaseAgreementScreen> {
   final List<Offset?> _points = [];
   bool _saving = false;
 
+  Future<Uint8List?> _renderSignatureToBytes() async {
+    if (_points.isEmpty) return null;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    const size = Size(400, 200);
+
+    // Canvas background
+    final bgPaint = Paint()..color = Colors.white;
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), bgPaint);
+
+    // Signature strokes
+    final paint = Paint()
+      ..color = Colors.blue.shade900
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 3.5;
+
+    for (int i = 0; i < _points.length - 1; i++) {
+      if (_points[i] != null && _points[i + 1] != null) {
+        canvas.drawLine(_points[i]!, _points[i + 1]!, paint);
+      }
+    }
+
+    final picture = recorder.endRecording();
+    final img = await picture.toImage(size.width.toInt(), size.height.toInt());
+    final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
+    return byteData?.buffer.asUint8List();
+  }
+
   void _signAgreement() async {
     if (_points.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -33,10 +63,30 @@ class _LeaseAgreementScreenState extends State<LeaseAgreementScreen> {
 
     try {
       final client = Supabase.instance.client;
-      // Update booking in Supabase: status to 'Active', rental_agreement_url to 'signed'
+      String agreementUrl = 'signed';
+
+      // Convert drawn canvas strokes into a real PNG image and store in private lease-documents bucket
+      final signatureBytes = await _renderSignatureToBytes();
+      if (signatureBytes != null) {
+        try {
+          final fileName = 'lease_${widget.booking.id}_${DateTime.now().millisecondsSinceEpoch}.png';
+          // Store in private lease-documents bucket under student UID folder isolation (DEF-SEC-03)
+          final storagePath = '${widget.student.uid}/$fileName';
+          await client.storage.from('lease-documents').uploadBinary(
+            storagePath,
+            signatureBytes,
+            fileOptions: const FileOptions(contentType: 'image/png'),
+          );
+          agreementUrl = 'lease-documents/$storagePath';
+        } catch (storageErr) {
+          debugPrint("Lease signature storage upload notice: $storageErr");
+        }
+      }
+
+      // Update booking in Supabase: status to 'Confirmed' (signed, awaiting certified payment/move-in)
       await client.from('bookings').update({
-        'rental_agreement_url': 'signed',
-        'status': 'Active',
+        'rental_agreement_url': agreementUrl,
+        'status': 'Confirmed',
       }).eq('id', widget.booking.id);
 
       if (mounted) {

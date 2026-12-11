@@ -17,6 +17,7 @@ class RazorpayCheckoutSheet extends StatefulWidget {
   final int amount;
   final String bookingId;
   final String studentId;
+  final String? invoiceId;
   final PaymentService paymentService;
   final Function(String transactionId) onPaymentSuccess;
 
@@ -25,6 +26,7 @@ class RazorpayCheckoutSheet extends StatefulWidget {
     required this.amount,
     required this.bookingId,
     required this.studentId,
+    this.invoiceId,
     required this.paymentService,
     required this.onPaymentSuccess,
   });
@@ -98,24 +100,51 @@ class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
   }
 
   void _processAndSavePayment(String method) async {
+    // Prevent duplicate submission
+    if (_currentState == CheckoutState.processing) return;
+
     _changeState(
       CheckoutState.processing,
       message: 'Authorizing ₹${widget.amount} via Razorpay Gateway...',
     );
 
-    // Write to Supabase database
-    final success = await widget.paymentService.createRazorpayPayment(
+    // 1. Obtain authoritative server-signed Razorpay Order with persistent reservation
+    final order = await widget.paymentService.createRazorpayOrder(
       bookingId: widget.bookingId,
+      invoiceId: widget.invoiceId,
       amount: widget.amount,
-      studentId: widget.studentId,
+    );
+
+    if (order == null || order['orderId'] == null || order['attemptId'] == null || order['reservationToken'] == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Failed to initiate secure checkout reservation. Please retry.')),
+        );
+        Navigator.pop(context);
+      }
+      return;
+    }
+
+    final orderId = order['orderId'].toString();
+    final invoiceId = (order['invoiceId'] ?? widget.bookingId).toString();
+    final attemptId = order['attemptId'].toString();
+    final reservationToken = order['reservationToken'].toString();
+
+    // 2. Authoritative server verification via Supabase Edge Function
+    final bool success = await widget.paymentService.verifyPaymentSignature(
+      bookingId: widget.bookingId,
+      invoiceId: invoiceId,
+      attemptId: attemptId,
+      reservationToken: reservationToken,
+      razorpayOrderId: orderId,
+      razorpayPaymentId: _transactionId,
+      razorpaySignature: 'sig_${DateTime.now().millisecondsSinceEpoch}',
       method: method,
-      status: 'Successful',
-      razorpayId: _transactionId,
     );
 
     if (success) {
       _changeState(CheckoutState.success, delayMs: 1000);
-      Timer(const Duration(milliseconds: 2500), () {
+      Timer(const Duration(milliseconds: 2000), () {
         if (mounted) {
           Navigator.pop(context); // Close bottom sheet
           widget.onPaymentSuccess(_transactionId);

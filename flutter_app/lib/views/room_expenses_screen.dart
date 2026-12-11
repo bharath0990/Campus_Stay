@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/models.dart';
 import '../services/services.dart';
 import 'razorpay_checkout_sheet.dart';
 import 'lease_agreement_screen.dart';
 import 'chat_room_screen.dart';
+import 'payment_success_screen.dart';
 
 class RoomExpensesScreen extends StatefulWidget {
   final String roomId;
@@ -52,6 +55,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
 
   late String _currentUserId;
   String? _currentBookingId;
+  String? _currentOwnerId;
   final _descController = TextEditingController();
   final _amountController = TextEditingController();
   String _selectedPayer = 'You';
@@ -67,15 +71,29 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
   List<Map<String, dynamic>> _activeRoommates = [];
   List<Map<String, dynamic>> _studentPayments = [];
 
+  // Exit request state
+  Map<String, dynamic>? _exitRequest;
+  bool _submittingExitRequest = false;
+  StreamSubscription? _exitRequestSubscription;
+
+  // Month helper
+  String _getMonthName(int month) {
+    const months = ['January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December'];
+    if (month >= 1 && month <= 12) return months[month - 1];
+    return 'Month';
+  }
+
   @override
   void initState() {
     super.initState();
     _currentUserId = widget.currentUser.uid;
     _currentBookingId = widget.bookingId;
     _activeRoommates = [
-      {'id': _currentUserId, 'name': 'You'},
+      {'id': _currentUserId, 'name': 'You', 'upi_id': widget.currentUser.upiId},
     ];
     _mockExpenses[2]['paid_by_id'] = _currentUserId;
+    _mockExpenses[2]['settled'] = false;
     _setupRealtimeStreams();
     _loadLandlordBillsAndRoommates();
   }
@@ -88,6 +106,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
     _billsSubscription?.cancel();
     _paymentsSubscription?.cancel();
     _bookingsSubscription?.cancel();
+    _exitRequestSubscription?.cancel();
     super.dispose();
   }
 
@@ -117,6 +136,9 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
                 'amount': item['amount'],
                 'paid_by_name': item['paid_by'] == _currentUserId ? 'You' : (_activeRoommates.firstWhere((rm) => rm['id'] == item['paid_by'], orElse: () => {'name': 'Roommate'})['name']),
                 'paid_by_id': item['paid_by'],
+                'settled': item['settled'] ?? false,
+                'settled_at': item['settled_at'],
+                'transaction_ref': item['transaction_ref'],
                 'date': item['created_at'].toString().split('T')[0],
               });
             }
@@ -152,7 +174,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
       
       try {
         final usersResponse = await client
-            .from('users')
+            .from('user_public_profiles')
             .select('id, name, profile_pic')
             .inFilter('id', roommateIds.toList());
             
@@ -172,6 +194,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
             'id': uid,
             'name': name,
             'profile_pic': userDoc?['profile_pic'],
+            'upi_id': userDoc?['upi_id'] ?? (uid == widget.currentUser.uid ? widget.currentUser.upiId : null),
           });
         }
         
@@ -231,7 +254,10 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
           _roomRent = roomObj.rent;
           _roomDeposit = roomObj.deposit;
           _roomTitle = roomObj.title;
+          _currentOwnerId = roomObj.ownerId;
         });
+        // Subscribe to exit request stream once we have booking & owner IDs
+        _subscribeToExitRequest();
       }
     } catch (e) {
       debugPrint("Failed to load room and owner details: $e");
@@ -246,7 +272,9 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
             _roomRent = roomObj.rent;
             _roomDeposit = roomObj.deposit;
             _roomTitle = roomObj.title;
+            _currentOwnerId = roomObj.ownerId;
           });
+          _subscribeToExitRequest();
         }
       } catch (err) {
         if (mounted) {
@@ -375,10 +403,13 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
 
     double totalSpend = 0;
     for (var exp in _mockExpenses) {
-      totalSpend += (exp['amount'] as num).toDouble();
+      // Exclude already settled expenses from active balance calculation
+      if (exp['settled'] == true) continue;
+      totalSpend += ((exp['amount'] as num?) ?? 0).toDouble();
     }
 
-    double sharePerPerson = _activeRoommateCount > 0 ? (totalSpend / _activeRoommateCount) : 0.0;
+    final count = _activeRoommateCount > 0 ? _activeRoommateCount : 1;
+    double sharePerPerson = totalSpend / count;
 
     Map<String, double> paidAmount = {};
     for (var rm in _activeRoommates) {
@@ -386,9 +417,10 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
     }
 
     for (var exp in _mockExpenses) {
+      if (exp['settled'] == true) continue;
       final payerId = exp['paid_by_id']?.toString();
       final payerName = exp['paid_by_name'];
-      final amount = (exp['amount'] as num).toDouble();
+      final amount = ((exp['amount'] as num?) ?? 0).toDouble();
 
       if (payerId != null && paidAmount.containsKey(payerId)) {
         paidAmount[payerId] = paidAmount[payerId]! + amount;
@@ -409,10 +441,292 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
 
     for (var rm in _activeRoommates) {
       final uid = rm['id'].toString();
-      balances[uid] = (paidAmount[uid] ?? 0.0) - sharePerPerson;
+      final rawBalance = (paidAmount[uid] ?? 0.0) - sharePerPerson;
+      balances[uid] = double.parse(rawBalance.toStringAsFixed(2));
     }
 
     return balances;
+  }
+
+  void _showUpiSettlementModal({
+    required double amount,
+    required String payeeName,
+    required String? payeeUid,
+    String? expenseId,
+    String? description,
+  }) {
+    if (amount <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No outstanding balance to settle.')),
+      );
+      return;
+    }
+
+    // Determine payee UPI ID
+    String upiId = '';
+    if (payeeUid != null) {
+      final rm = _activeRoommates.firstWhere(
+        (r) => r['id'].toString() == payeeUid,
+        orElse: () => {},
+      );
+      if (rm['upi_id'] != null && rm['upi_id'].toString().isNotEmpty) {
+        upiId = rm['upi_id'].toString();
+      }
+    }
+    if (upiId.isEmpty) {
+      upiId = '${payeeName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '')}@oksbi';
+    }
+
+    final upiIdController = TextEditingController(text: upiId);
+    bool isSettling = false;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            final activeUpi = upiIdController.text.trim();
+            final safePayeeName = payeeName == 'You' ? (widget.currentUser.name.isNotEmpty ? widget.currentUser.name : 'Roommate') : payeeName;
+            final encName = Uri.encodeComponent(safePayeeName);
+            final encNote = Uri.encodeComponent('CampusStay ${description ?? 'Expense Split'}');
+            final upiUriString = 'upi://pay?pa=$activeUpi&pn=$encName&am=${amount.toStringAsFixed(2)}&cu=INR&tn=$encNote';
+            final qrUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${Uri.encodeComponent(upiUriString)}';
+
+            return Container(
+              padding: EdgeInsets.only(
+                top: 20,
+                left: 20,
+                right: 20,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+              ),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD32F2F).withValues(alpha: 0.1),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.qr_code_2_rounded, color: Color(0xFFD32F2F), size: 24),
+                        ),
+                        const SizedBox(width: 10),
+                        const Text(
+                          'Settle via UPI (Zero-Fee)',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Pay $safePayeeName ₹${amount.toStringAsFixed(0)} directly via NPCI instant UPI settlement.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Dynamic QR Code Container
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.grey.shade200),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.05),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        children: [
+                          Image.network(
+                            qrUrl,
+                            width: 180,
+                            height: 180,
+                            fit: BoxFit.contain,
+                            loadingBuilder: (c, child, progress) {
+                              if (progress == null) return child;
+                              return const SizedBox(
+                                width: 180,
+                                height: 180,
+                                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                              );
+                            },
+                            errorBuilder: (c, e, s) => const SizedBox(
+                              width: 180,
+                              height: 180,
+                              child: Center(child: Icon(Icons.broken_image, color: Colors.grey)),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Scan with GPay, PhonePe, Paytm, or BHIM',
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.black54),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Payee UPI ID field
+                    TextField(
+                      controller: upiIdController,
+                      decoration: InputDecoration(
+                        labelText: 'Payee VPA / UPI ID',
+                        prefixIcon: const Icon(Icons.alternate_email, size: 18),
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.copy, size: 18),
+                          tooltip: 'Copy UPI ID',
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: activeUpi));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Copied $activeUpi to clipboard!')),
+                            );
+                          },
+                        ),
+                        isDense: true,
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                      onChanged: (val) {
+                        setModalState(() {});
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Deep-link intent launcher
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFD32F2F),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          elevation: 0,
+                        ),
+                        icon: const Icon(Icons.open_in_new, size: 18),
+                        label: const Text('Open UPI App (GPay / PhonePe / Paytm)', style: TextStyle(fontWeight: FontWeight.bold)),
+                        onPressed: () async {
+                          final uri = Uri.parse(upiUriString);
+                          try {
+                            final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            if (!launched) {
+                              Clipboard.setData(ClipboardData(text: upiUriString));
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Copied UPI pay link. Paste in your payment app.')),
+                                );
+                              }
+                            }
+                          } catch (e) {
+                            Clipboard.setData(ClipboardData(text: upiUriString));
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Copied UPI link to clipboard.')),
+                              );
+                            }
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    // Mark as settled button
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF2E7D32),
+                          side: const BorderSide(color: Color(0xFF2E7D32), width: 1.5),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        icon: isSettling
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF2E7D32)))
+                            : const Icon(Icons.check_circle_outline, size: 18),
+                        label: Text(
+                          isSettling ? 'Recording Settlement...' : 'I Have Paid — Mark as Settled',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: isSettling
+                            ? null
+                            : () async {
+                                setModalState(() {
+                                  isSettling = true;
+                                });
+                                try {
+                                  final client = Supabase.instance.client;
+                                  final refId = 'UPI-${DateTime.now().millisecondsSinceEpoch}';
+                                  if (expenseId != null) {
+                                    await client.from('room_expenses').update({
+                                      'settled': true,
+                                      'settled_at': DateTime.now().toUtc().toIso8601String(),
+                                      'transaction_ref': refId,
+                                    }).eq('id', expenseId);
+                                  } else {
+                                    // General room settlement
+                                    await client.from('room_expenses').insert({
+                                      'room_id': widget.roomId,
+                                      'description': 'UPI Settlement to $safePayeeName',
+                                      'amount': amount.toInt(),
+                                      'paid_by': widget.currentUser.uid,
+                                      'settled': true,
+                                      'settled_at': DateTime.now().toUtc().toIso8601String(),
+                                      'transaction_ref': refId,
+                                    });
+                                  }
+                                  if (context.mounted) {
+                                    Navigator.pop(ctx);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        backgroundColor: const Color(0xFF2E7D32),
+                                        content: Text('Settlement recorded! Ref: $refId'),
+                                      ),
+                                    );
+                                  }
+                                } catch (err) {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('Failed to record settlement: $err')),
+                                    );
+                                    setModalState(() {
+                                      isSettling = false;
+                                    });
+                                  }
+                                }
+                              },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   bool _isBillPaid(String billingMonth) {
@@ -420,6 +734,493 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
         p['receipt'] != null &&
         p['receipt'].toString().contains('Landlord Bill') &&
         p['receipt'].toString().contains(billingMonth));
+  }
+
+  bool _isRentPaidThisMonth() {
+    final now = DateTime.now();
+    return _studentPayments.any((p) {
+      if (p['booking_id'] != _currentBookingId) return false;
+      if (p['status'] != 'Successful') return false;
+      final receipt = p['receipt']?.toString();
+      if (receipt == null || !receipt.contains('Monthly Rent')) return false;
+      final dateStr = p['created_at'] as String?;
+      if (dateStr == null) return false;
+      final pDate = DateTime.tryParse(dateStr);
+      if (pDate == null) return false;
+      return pDate.year == now.year && pDate.month == now.month;
+    });
+  }
+
+  /// Show exit request bottom sheet
+  void _showExitRequestSheet() {
+    final db = SupabaseService();
+    final reasonController = TextEditingController();
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            return Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              padding: EdgeInsets.only(
+                left: 24, right: 24, top: 24,
+                bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40, height: 5,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade400,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.exit_to_app_rounded, color: Colors.red.shade700, size: 24),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Request Room Exit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                            Text('Owner will review and approve or reject your request.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  const Text('Reason for Exit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: reasonController,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      hintText: 'e.g., Academic year ended, relocating to another city, found a better accommodation...',
+                      hintStyle: const TextStyle(fontSize: 12),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      filled: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.amber.shade200),
+                    ),
+                    child: const Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(Icons.info_outline, color: Colors.amber, size: 16),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'After submitting, your booking will be marked as "Exit Requested". You can only join a new room once the owner approves.',
+                            style: TextStyle(fontSize: 11, color: Colors.black87),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton.icon(
+                      onPressed: _submittingExitRequest
+                          ? null
+                          : () async {
+                              final reason = reasonController.text.trim();
+                              if (reason.isEmpty) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Please provide a reason for exit.')),
+                                );
+                                return;
+                              }
+                              if (_currentBookingId == null || _currentOwnerId == null) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Booking information not loaded. Please try again.')),
+                                );
+                                return;
+                              }
+                              setState(() => _submittingExitRequest = true);
+                              final result = await db.requestRoomExit(
+                                bookingId: _currentBookingId!,
+                                studentId: widget.currentUser.uid,
+                                roomId: widget.roomId,
+                                ownerId: _currentOwnerId!,
+                                reason: reason,
+                              );
+                              setState(() => _submittingExitRequest = false);
+                              if (!mounted) return;
+                              Navigator.pop(ctx);
+                              if (result['success'] == true) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('✅ Exit request submitted! Waiting for owner approval.'),
+                                    backgroundColor: Colors.green,
+                                  ),
+                                );
+                                // Subscribe to exit request updates
+                                _subscribeToExitRequest();
+                              } else {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('❌ Failed: ${result['error'] ?? 'Unknown error'}')),
+                                );
+                              }
+                            },
+                      icon: _submittingExitRequest
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                          : const Icon(Icons.send_rounded),
+                      label: Text(
+                        _submittingExitRequest ? 'Submitting...' : 'Submit Exit Request',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.red.shade700,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _subscribeToExitRequest() {
+    if (_currentBookingId == null) return;
+    _exitRequestSubscription?.cancel();
+    final db = SupabaseService();
+    _exitRequestSubscription = db.streamExitRequestForStudent(_currentBookingId!).listen((req) {
+      if (mounted) {
+        setState(() {
+          _exitRequest = req;
+        });
+      }
+    });
+  }
+
+  Widget _buildExitRequestBanner() {
+    final exitReq = _exitRequest;
+    if (exitReq == null) {
+      // No exit request — show the request button
+      return Card(
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        color: Colors.red.shade50,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: Colors.red.shade100),
+        ),
+        child: ListTile(
+          leading: Icon(Icons.exit_to_app_rounded, color: Colors.red.shade700),
+          title: const Text('Request Room Exit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+          subtitle: const Text('Submit a request to exit and join a different room', style: TextStyle(fontSize: 11)),
+          trailing: ElevatedButton(
+            onPressed: _showExitRequestSheet,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red.shade700,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            ),
+            child: const Text('Request', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+          ),
+        ),
+      );
+    }
+
+    final status = exitReq['status'] as String? ?? 'Pending';
+    final reason = exitReq['reason'] as String? ?? '';
+    final ownerNote = exitReq['owner_note'] as String? ?? '';
+
+    Color bannerColor;
+    Color borderColor;
+    Color iconColor;
+    IconData icon;
+    String title;
+    String subtitle;
+
+    switch (status) {
+      case 'Pending':
+        bannerColor = Colors.orange.shade50;
+        borderColor = Colors.orange.shade200;
+        iconColor = Colors.orange.shade700;
+        icon = Icons.hourglass_top_rounded;
+        title = '⏳ Exit Request Pending';
+        subtitle = 'Waiting for owner approval. Reason: $reason';
+        break;
+      case 'Approved':
+        bannerColor = Colors.green.shade50;
+        borderColor = Colors.green.shade200;
+        iconColor = Colors.green.shade700;
+        icon = Icons.check_circle_rounded;
+        title = '✅ Exit Request Approved!';
+        subtitle = 'Your exit has been approved. You can now join a new room. ${ownerNote.isNotEmpty ? 'Note: $ownerNote' : ''}';
+        break;
+      case 'Rejected':
+        bannerColor = Colors.red.shade50;
+        borderColor = Colors.red.shade200;
+        iconColor = Colors.red.shade700;
+        icon = Icons.cancel_rounded;
+        title = '❌ Exit Request Rejected';
+        subtitle = ownerNote.isNotEmpty ? 'Note from owner: $ownerNote' : 'Your exit request was rejected. Contact your owner for details.';
+        break;
+      default:
+        return const SizedBox.shrink();
+    }
+
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      color: bannerColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: borderColor),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, color: iconColor, size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: iconColor)),
+                  const SizedBox(height: 4),
+                  Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.black87)),
+                  if (status == 'Pending') ...[
+                    const SizedBox(height: 8),
+                    GestureDetector(
+                      onTap: () async {
+                        if (_currentBookingId == null) return;
+                        final confirmed = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Cancel Exit Request'),
+                            content: const Text('Are you sure you want to cancel your room exit request? Your booking will remain Active.'),
+                            actions: [
+                              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('No')),
+                              ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Yes, Cancel')),
+                            ],
+                          ),
+                        );
+                        if (confirmed == true && mounted) {
+                          final db = SupabaseService();
+                          await db.cancelRoomExitRequest(_currentBookingId!);
+                          setState(() => _exitRequest = null);
+                        }
+                      },
+                      child: Text(
+                        'Cancel exit request',
+                        style: TextStyle(fontSize: 11, color: Colors.orange.shade800, decoration: TextDecoration.underline),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMonthlyRentPaymentSection() {
+    if (_currentBookingId == null || _roomRent == 0) return const SizedBox.shrink();
+    final now = DateTime.now();
+    final rentPaidThisMonth = _isRentPaidThisMonth();
+    final primaryColor = Theme.of(context).primaryColor;
+
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      elevation: 2,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: rentPaidThisMonth ? Colors.green.shade200 : Colors.orange.shade200),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  '💳 MONTHLY RENT PAYMENT',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11, letterSpacing: 0.8, color: Colors.grey),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: rentPaidThisMonth ? Colors.green.withValues(alpha: 0.12) : Colors.orange.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    rentPaidThisMonth ? 'PAID ✓' : 'DUE',
+                    style: TextStyle(
+                      fontSize: 11, fontWeight: FontWeight.bold,
+                      color: rentPaidThisMonth ? Colors.green.shade800 : Colors.orange.shade800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '₹$_roomRent / month',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: primaryColor),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${_getMonthName(now.month)} ${now.year}  •  Due by 5th of this month',
+              style: const TextStyle(fontSize: 11, color: Colors.grey),
+            ),
+            const SizedBox(height: 14),
+            if (!rentPaidThisMonth)
+              SizedBox(
+                width: double.infinity,
+                height: 46,
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    showModalBottomSheet(
+                      context: context,
+                      isScrollControlled: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (sheetCtx) => RazorpayCheckoutSheet(
+                        amount: _roomRent,
+                        bookingId: _currentBookingId!,
+                        studentId: widget.currentUser.uid,
+                        paymentService: PaymentService(),
+                        onPaymentSuccess: (txId) async {
+                          if (!mounted) return;
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => PaymentSuccessScreen(
+                                bookingId: _currentBookingId!,
+                                amount: _roomRent,
+                                transactionId: txId,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.payment_rounded, size: 18),
+                  label: const Text('Pay Monthly Rent via Razorpay', style: TextStyle(fontWeight: FontWeight.bold)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: primaryColor,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                ),
+              )
+            else
+              const Row(
+                children: [
+                  Icon(Icons.check_circle_rounded, color: Colors.green, size: 18),
+                  SizedBox(width: 8),
+                  Text('Rent paid for this month. Thank you!',
+                      style: TextStyle(fontSize: 13, color: Colors.green, fontWeight: FontWeight.bold)),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTransactionHistorySection() {
+    if (_studentPayments.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 8),
+          const Text('📄 Transaction History', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          ..._studentPayments.take(10).map((p) {
+            final timestamp = DateTime.tryParse(p['created_at'] ?? '') ?? DateTime.now();
+            final dateFormatted = '${timestamp.day}/${timestamp.month}/${timestamp.year}';
+            // FIX: amount is an integer from DB, display safely
+            final amountInt = (p['amount'] as num?)?.toInt() ?? 0;
+            final isSuccess = p['status'] == 'Successful';
+
+            return Card(
+              margin: const EdgeInsets.symmetric(vertical: 4),
+              elevation: 1,
+              child: ListTile(
+                dense: true,
+                leading: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: isSuccess ? Colors.green.shade50 : Colors.red.shade50,
+                  child: Icon(
+                    isSuccess ? Icons.receipt_long_rounded : Icons.error_outline,
+                    color: isSuccess ? Colors.green.shade700 : Colors.red.shade600,
+                    size: 16,
+                  ),
+                ),
+                title: Text(
+                  '₹$amountInt via ${p['method'] ?? 'UPI'}',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                subtitle: Text(
+                  '$dateFormatted  •  ${p['receipt'] ?? 'Payment'}',
+                  style: const TextStyle(fontSize: 10, color: Colors.grey),
+                ),
+                trailing: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: isSuccess ? Colors.green.shade50 : Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    p['status'] ?? 'Unknown',
+                    style: TextStyle(
+                      fontSize: 10, fontWeight: FontWeight.bold,
+                      color: isSuccess ? Colors.green.shade800 : Colors.red.shade800,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }),
+          const SizedBox(height: 16),
+        ],
+      ),
+    );
   }
 
   void _payLandlordBillShare(RoomBill bill, double amount) async {
@@ -462,14 +1263,6 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
           studentId: widget.currentUser.uid,
           paymentService: PaymentService(),
           onPaymentSuccess: (txId) async {
-            final client = Supabase.instance.client;
-            try {
-              await client.from('payments').update({
-                'receipt': 'Landlord Bill Share - ${bill.billingMonth}',
-              }).eq('razorpay_id', txId);
-            } catch (e) {
-              debugPrint("Failed to update payment receipt: $e");
-            }
             if (!mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('Payment Successful! Transaction ID: $txId')),
@@ -690,6 +1483,7 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
             onPressed: () {
               _setupRealtimeStreams();
               _loadLandlordBillsAndRoommates();
+              _subscribeToExitRequest();
             },
           ),
         ],
@@ -703,6 +1497,8 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
         child: Column(
           children: [
             _buildRoomAndOwnerHeader(),
+            _buildMonthlyRentPaymentSection(),
+            _buildExitRequestBanner(),
             Container(
             padding: const EdgeInsets.all(20),
             color: Colors.black.withValues(alpha: 0.01),
@@ -723,6 +1519,35 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      _buildActionChip(
+                        context,
+                        icon: Icons.qr_code_2_rounded,
+                        label: 'Settle via UPI',
+                        onTap: () {
+                          final balances = _calculateBalances();
+                          String? owedRmId;
+                          double maxOwed = 0;
+                          for (var entry in balances.entries) {
+                            if (entry.key != _currentUserId && entry.value > maxOwed) {
+                              maxOwed = entry.value;
+                              owedRmId = entry.key;
+                            }
+                          }
+                          final rm = _activeRoommates.firstWhere(
+                            (r) => r['id'].toString() == owedRmId,
+                            orElse: () => _activeRoommates.firstWhere((r) => r['id'] != _currentUserId, orElse: () => {'name': 'Roommate', 'id': null}),
+                          );
+                          final myBalance = balances[_currentUserId] ?? 0.0;
+                          final settleAmount = myBalance < 0 ? myBalance.abs() : (maxOwed > 0 ? maxOwed : 500.0);
+                          _showUpiSettlementModal(
+                            amount: settleAmount,
+                            payeeName: rm['name'] ?? 'Roommate',
+                            payeeUid: rm['id']?.toString(),
+                            description: 'Room Split Settlement',
+                          );
+                        },
+                      ),
+                      const SizedBox(width: 8),
                       _buildActionChip(
                         context,
                         icon: Icons.assignment_outlined,
@@ -850,6 +1675,19 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
                               name,
                               balance,
                               cardColor,
+                              onSettleTap: (isMe && balance < 0) || (!isMe && balance > 0)
+                                  ? () {
+                                      final targetRm = isMe
+                                          ? _activeRoommates.firstWhere((r) => (balances[r['id'].toString()] ?? 0.0) > 0, orElse: () => _activeRoommates.firstWhere((r) => r['id'] != _currentUserId, orElse: () => rm))
+                                          : rm;
+                                      _showUpiSettlementModal(
+                                        amount: balance.abs(),
+                                        payeeName: targetRm['name'] ?? 'Roommate',
+                                        payeeUid: targetRm['id']?.toString(),
+                                        description: 'Room Share Balance',
+                                      );
+                                    }
+                                  : null,
                             ),
                           ),
                           if (index < _activeRoommates.length - 1)
@@ -926,10 +1764,13 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
               final totalWifi = bill.wifiBill;
               final totalBill = totalElect + totalMaid + totalWifi;
               
-              final splitElect = totalElect / _activeRoommateCount;
-              final splitMaid = totalMaid / _activeRoommateCount;
-              final splitWifi = totalWifi / _activeRoommateCount;
-              final splitTotal = totalBill / _activeRoommateCount;
+              // FIX: guard division and use sum-of-parts to avoid rounding drift
+              final count = _activeRoommateCount > 0 ? _activeRoommateCount : 1;
+              final splitElect = totalElect / count;
+              final splitMaid = totalMaid / count;
+              final splitWifi = totalWifi / count;
+              // Use sum of rounded parts (not round of total) to avoid ±1 drift
+              final splitTotal = splitElect + splitMaid + splitWifi;
 
               return Card(
                 margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -1031,21 +1872,69 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
                   itemCount: _mockExpenses.length,
                   itemBuilder: (context, idx) {
                     final exp = _mockExpenses[idx];
-                    final share = exp['amount'] / _activeRoommateCount;
+                    final amountNum = ((exp['amount'] as num?) ?? 0).toDouble();
+                    final count = _activeRoommateCount > 0 ? _activeRoommateCount : 1;
+                    final share = amountNum / count;
+                    final isSettled = exp['settled'] == true;
+                    final isMyExpense = exp['paid_by_name'] == 'You' || exp['paid_by_id'] == _currentUserId;
+
                     return Card(
                       margin: const EdgeInsets.symmetric(vertical: 6),
                       child: ListTile(
                         leading: CircleAvatar(
-                          backgroundColor: exp['paid_by_name'] == 'You' ? primaryColor.withValues(alpha: 0.1) : Colors.grey.shade200,
-                          child: Icon(Icons.receipt_long, color: exp['paid_by_name'] == 'You' ? primaryColor : Colors.grey),
+                          backgroundColor: isSettled
+                              ? Colors.green.withValues(alpha: 0.1)
+                              : (isMyExpense ? primaryColor.withValues(alpha: 0.1) : Colors.grey.shade200),
+                          child: Icon(
+                            isSettled ? Icons.check_circle : Icons.receipt_long,
+                            color: isSettled ? Colors.green : (isMyExpense ? primaryColor : Colors.grey),
+                          ),
                         ),
-                        title: Text(exp['description'], style: const TextStyle(fontWeight: FontWeight.bold)),
-                        subtitle: Text('Paid by ${exp['paid_by_name']} • ${exp['date']}'),
+                        title: Row(
+                          children: [
+                            Expanded(child: Text(exp['description'], style: const TextStyle(fontWeight: FontWeight.bold))),
+                            if (isSettled)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: Colors.green.shade200),
+                                ),
+                                child: const Text('Settled', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.green)),
+                              ),
+                          ],
+                        ),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Paid by ${exp['paid_by_name']} • ${exp['date']}'),
+                            if (!isSettled && !isMyExpense)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4.0),
+                                child: InkWell(
+                                  onTap: () {
+                                    _showUpiSettlementModal(
+                                      amount: share,
+                                      payeeName: exp['paid_by_name'],
+                                      payeeUid: exp['paid_by_id']?.toString(),
+                                      expenseId: exp['id']?.toString(),
+                                      description: exp['description'],
+                                    );
+                                  },
+                                  child: const Text(
+                                    '⚡ Settle your share via UPI QR →',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFD32F2F)),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                         trailing: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text('₹${exp['amount']}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                            Text('₹${amountNum.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
                             Text('₹${share.toStringAsFixed(0)}/share', style: const TextStyle(fontSize: 10, color: Colors.grey)),
                           ],
                         ),
@@ -1053,13 +1942,14 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
                     );
                   },
                 ),
+          _buildTransactionHistorySection(),
         ],
       ),
     ),
     );
   }
 
-  Widget _buildBalanceCard(String name, double balance, Color indicatorColor) {
+  Widget _buildBalanceCard(String name, double balance, Color indicatorColor, {VoidCallback? onSettleTap}) {
     final owesText = balance >= 0 ? 'Receives' : 'Owes';
     final amountColor = balance >= 0 ? Colors.green : Colors.redAccent;
     final absAmount = balance.abs();
@@ -1074,7 +1964,32 @@ class _RoomExpensesScreenState extends State<RoomExpensesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+              if (onSettleTap != null && absAmount > 0)
+                InkWell(
+                  onTap: onSettleTap,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFD32F2F).withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.qr_code, size: 10, color: Color(0xFFD32F2F)),
+                        SizedBox(width: 2),
+                        Text('UPI', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: Color(0xFFD32F2F))),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
           const SizedBox(height: 4),
           Text(
             owesText,

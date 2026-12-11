@@ -1,4 +1,5 @@
-// Supabase Edge Function: CampusStay API Operations (TypeScript Deno standard)
+// Supabase Edge Function: match-roommates (TypeScript Deno standard)
+// Phase 3 Privacy Hardening: Strips PII (email/phone), uses user_public_profiles, multidimensional compatibility scoring
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2"
 
@@ -14,14 +15,15 @@ serve(async (req) => {
   }
 
   try {
-    const url = new URL(req.url)
-    const path = url.pathname.split('/').pop()
-
     // 1. Initialise Supabase Client from inside the cluster environment
+    const authHeader = req.headers.get('Authorization') ?? ''
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
+    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
-      { global: { headers: { Authorization: req.headers.get('Authorization')! } } }
+      supabaseUrl,
+      supabaseAnonKey,
+      { global: { headers: { Authorization: authHeader } } }
     )
 
     // Authenticate client
@@ -33,123 +35,115 @@ serve(async (req) => {
       })
     }
 
-    const requestBody = await req.json().catch(() => ({}))
+    // 2. Fetch target user profile and preferences via privacy-safe public view or own record
+    const { data: targetUser } = await supabaseClient
+      .from('user_public_profiles')
+      .select('id, name, preferences')
+      .eq('id', user.id)
+      .maybeSingle()
 
-    // Route 1: Roommate Matching Vector Compatibility
-    if (path === 'match-roommates') {
-      // Fetch target preferences
-      const { data: targetUser } = await supabaseClient
-        .from('users')
-        .select('preferences')
-        .eq('id', user.id)
-        .single()
+    const tPref = targetUser?.preferences || {}
 
-      const tPref = targetUser?.preferences || {}
+    // 3. Query other students via privacy barrier view (EXCLUDES email, phone, documents)
+    const { data: students, error: queryError } = await supabaseClient
+      .from('user_public_profiles')
+      .select('id, name, profile_pic, trust_score, preferences, role')
+      .eq('role', 'student')
+      .neq('id', user.id)
+      .limit(50)
 
-      // Query other students
-      const { data: students } = await supabaseClient
-        .from('users')
-        .select('id, name, email, profile_pic, trust_score, preferences')
-        .eq('role', 'student')
-        .neq('id', user.id)
-        .limit(20)
-
-      const matches = (students || []).map((oStudent) => {
-        const oPref = oStudent.preferences || {}
-        let score = 0;
-        let breakdown = [];
-
-        // Budget Match (30 pts)
-        const targetAvgBudget = ((tPref.budgetMin || 0) + (tPref.budgetMax || 15000)) / 2
-        const otherAvgBudget = ((oPref.budgetMin || 0) + (oPref.budgetMax || 15000)) / 2
-        const budgetDiff = Math.abs(targetAvgBudget - otherAvgBudget)
-        const budgetScore = Math.max(0, 30 - (budgetDiff / 500))
-        score += budgetScore
-        breakdown.push({ criteria: 'Budget Match', score: Math.round(budgetScore) })
-
-        // Sleep habit Match (25 pts)
-        let sleepScore = 5;
-        if (tPref.sleepHabit === oPref.sleepHabit) {
-          sleepScore = 25
-        } else if (tPref.sleepHabit === 'flexible' || oPref.sleepHabit === 'flexible') {
-          sleepScore = 15
-        }
-        score += sleepScore
-        breakdown.push({ criteria: 'Sleep Schedule', score: sleepScore })
-
-        // Cleanliness Match (25 pts)
-        const cleanScore = (tPref.cleanliness === oPref.cleanliness) ? 25 : 12
-        score += cleanScore
-        breakdown.push({ criteria: 'Cleanliness Habit', score: cleanScore })
-
-        // Social Match (20 pts)
-        const socialScore = (tPref.socialStatus === oPref.socialStatus) ? 20 : 10
-        score += socialScore
-        breakdown.push({ criteria: 'Social Compatibility', score: socialScore })
-
-        return {
-          uid: oStudent.id,
-          name: oStudent.name,
-          email: oStudent.email,
-          profilePic: oStudent.profile_pic,
-          trustScore: oStudent.trust_score,
-          matchPercentage: Math.round(score),
-          breakdown
-        }
-      }).sort((a, b) => b.matchPercentage - a.matchPercentage)
-
-      return new Response(JSON.stringify({ matches }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-      })
+    if (queryError) {
+      throw queryError
     }
 
-    // Route 2: Pricing Intelligence Suggestion Engine
-    if (path === 'suggest-optimal-price') {
-      const { city, currentPrice, amenities = [] } = requestBody
-      if (!city) {
-        return new Response(JSON.stringify({ error: 'City argument is required' }), { status: 400 })
+    // 4. Multidimensional compatibility scoring
+    const matches = (students || []).map((oStudent: any) => {
+      const oPref = oStudent.preferences || {}
+      let totalScore = 0
+      const breakdown = []
+
+      // 4.1 College / Campus Match (20 pts)
+      const targetCollege = (tPref.college || tPref.university || '').toString().trim().toLowerCase()
+      const otherCollege = (oPref.college || oPref.university || '').toString().trim().toLowerCase()
+      let collegeScore = 10
+      if (targetCollege && otherCollege && (targetCollege === otherCollege || targetCollege.includes(otherCollege) || otherCollege.includes(targetCollege))) {
+        collegeScore = 20
       }
+      totalScore += collegeScore
+      breakdown.push({ criteria: 'Campus Proximity', score: collegeScore, max: 20 })
 
-      // Fetch room records in city
-      const { data: cityRooms } = await supabaseClient
-        .from('rooms')
-        .select('rent')
-        .eq('city', city)
+      // 4.2 Budget Match (25 pts)
+      const targetMin = Number(tPref.budgetMin) || 3000
+      const targetMax = Number(tPref.budgetMax) || 15000
+      const targetAvgBudget = (targetMin + targetMax) / 2
 
-      let total = 0
-      let count = 0
-      if (cityRooms && cityRooms.length > 0) {
-        cityRooms.forEach((r) => {
-          total += r.rent
-          count++
-        })
+      const otherMin = Number(oPref.budgetMin) || 3000
+      const otherMax = Number(oPref.budgetMax) || 15000
+      const otherAvgBudget = (otherMin + otherMax) / 2
+
+      const budgetDiff = Math.abs(targetAvgBudget - otherAvgBudget)
+      const budgetScore = Math.max(5, Math.min(25, Math.round(25 - (budgetDiff / 400))))
+      totalScore += budgetScore
+      breakdown.push({ criteria: 'Budget Overlap', score: budgetScore, max: 25 })
+
+      // 4.3 Sleep Habit Match (20 pts)
+      let sleepScore = 6
+      const tSleep = (tPref.sleepHabit || 'flexible').toString().toLowerCase()
+      const oSleep = (oPref.sleepHabit || 'flexible').toString().toLowerCase()
+      if (tSleep === oSleep) {
+        sleepScore = 20
+      } else if (tSleep === 'flexible' || oSleep === 'flexible') {
+        sleepScore = 14
       }
+      totalScore += sleepScore
+      breakdown.push({ criteria: 'Sleep Schedule', score: sleepScore, max: 20 })
 
-      const averagePrice = count > 0 ? (total / count) : 6800
-      let optimalPrice = averagePrice * (1 + Math.min(0.25, amenities.length * 0.05))
-
-      let status = 'Optimal'
-      let difference = 0
-      if (currentPrice) {
-        difference = ((currentPrice - optimalPrice) / optimalPrice) * 100
-        status = difference > 10 ? 'High' : (difference < -10 ? 'Competitive' : 'Optimal')
+      // 4.4 Cleanliness Match (20 pts)
+      let cleanScore = 8
+      const tClean = (tPref.cleanliness || 'moderate').toString().toLowerCase()
+      const oClean = (oPref.cleanliness || 'moderate').toString().toLowerCase()
+      if (tClean === oClean) {
+        cleanScore = 20
+      } else if (
+        (tClean === 'moderate' || oClean === 'moderate') ||
+        (tClean === 'medium' || oClean === 'medium')
+      ) {
+        cleanScore = 14
       }
+      totalScore += cleanScore
+      breakdown.push({ criteria: 'Cleanliness Standards', score: cleanScore, max: 20 })
 
-      return new Response(JSON.stringify({
-        averageMarketPrice: Math.round(averagePrice),
-        suggestedOptimalPrice: Math.round(optimalPrice),
-        pricingStatus: status,
-        priceDifferencePercent: Math.round(difference),
-        tips: [
-          'High WiFi speed listings report 35% higher booking success rates.',
-          'AC is high in demand in this zone. Keep rates competitive to reduce vacancies.',
-        ]
-      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
-    }
+      // 4.5 Social / Lifestyle / Dietary Match (15 pts)
+      let socialScore = 8
+      const tDiet = (tPref.dietary || tPref.diet || 'any').toString().toLowerCase()
+      const oDiet = (oPref.dietary || oPref.diet || 'any').toString().toLowerCase()
+      if (tDiet === oDiet || tDiet === 'any' || oDiet === 'any') {
+        socialScore += 4
+      }
+      const tSocial = (tPref.socialStatus || 'balanced').toString().toLowerCase()
+      const oSocial = (oPref.socialStatus || 'balanced').toString().toLowerCase()
+      if (tSocial === oSocial) {
+        socialScore += 3
+      }
+      socialScore = Math.min(15, socialScore)
+      totalScore += socialScore
+      breakdown.push({ criteria: 'Lifestyle & Habits', score: socialScore, max: 15 })
 
-    // Default route placeholder
-    return new Response(JSON.stringify({ error: 'Method mapping not found' }), {
-      status: 404,
+      // STRICT PRIVACY: Do NOT return email or phone
+      return {
+        uid: oStudent.id,
+        name: oStudent.name,
+        profilePic: oStudent.profile_pic,
+        trustScore: oStudent.trust_score || 85,
+        college: oPref.college || oPref.university || 'Campus Student',
+        sleepHabit: oPref.sleepHabit || 'Flexible',
+        cleanliness: oPref.cleanliness || 'Moderate',
+        matchPercentage: Math.min(100, Math.round(totalScore)),
+        breakdown
+      }
+    }).sort((a: any, b: any) => b.matchPercentage - a.matchPercentage)
+
+    return new Response(JSON.stringify({ matches }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     })
 

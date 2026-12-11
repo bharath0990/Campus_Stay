@@ -6,6 +6,7 @@ export default function LoginView({ onLoginSuccess }) {
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [twoFACode, setTwoFACode] = useState('');
+  const [totpFactorId, setTotpFactorId] = useState(null);
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [step, setStep] = useState(1); // 1: Email/Password, 2: 2FA Verification
@@ -28,8 +29,9 @@ export default function LoginView({ onLoginSuccess }) {
     setSuccessMessage('');
 
     if (isSignUp) {
-      if (!email.endsWith('@admin.campusstay.com')) {
-        setError('Admin registration requires an email ending with @admin.campusstay.com (e.g. name@admin.campusstay.com) to inherit database administration claims.');
+      const allowedDomain = import.meta.env?.VITE_ADMIN_INVITE_DOMAIN;
+      if (allowedDomain && !email.toLowerCase().endsWith(allowedDomain.toLowerCase())) {
+        setError(`Admin registration requires an authorized email domain (${allowedDomain}).`);
         setLoading(false);
         return;
       }
@@ -60,47 +62,100 @@ export default function LoginView({ onLoginSuccess }) {
       }
     } else {
       try {
-        // Supabase Authenticate
+        // Authenticate with Supabase
         const { data, error: authError } = await supabase.auth.signInWithPassword({
           email: email,
           password: password,
         });
 
         if (authError) {
-          // Fallback to mock session for testing without active supabase setup
-          console.warn("Supabase Auth error. Simulating development access...", authError.message);
-          setStep(2);
-        } else {
-          // Check if user is actually admin
-          const { data: profile } = await supabase
-            .from('users')
-            .select('role')
-            .eq('id', data.user.id)
-            .single();
-
-          if (profile && profile.role !== 'admin') {
-            setError('Forbidden: Account does not possess administrator custom claims.');
-            await supabase.auth.signOut();
-          } else {
-            setStep(2);
-          }
+          setError(authError.message || 'Invalid email or password.');
+          setLoading(false);
+          return;
         }
+
+        // Verify account profile and permissions
+        const { data: profile } = await supabase
+          .from('users')
+          .select('role, blocked')
+          .eq('id', data.user.id)
+          .single();
+
+        if (profile?.blocked) {
+          setError('Forbidden: This administrative account has been suspended or blocked.');
+          await supabase.auth.signOut();
+          setLoading(false);
+          return;
+        }
+
+        // Check authoritative admin_user_roles table
+        const { data: adminRoleData } = await supabase
+          .from('admin_user_roles')
+          .select('role, is_active')
+          .eq('user_id', data.user.id)
+          .eq('is_active', true)
+          .maybeSingle();
+
+        if (!adminRoleData && profile?.role !== 'admin') {
+          setError('Forbidden: Account does not possess an active administrator role.');
+          await supabase.auth.signOut();
+          setLoading(false);
+          return;
+        }
+
+        // Check if MFA TOTP is enrolled for this user
+        try {
+          const { data: factors } = await supabase.auth.mfa.listFactors();
+          const verifiedTotp = factors?.totp?.find(f => f.status === 'verified');
+          if (verifiedTotp) {
+            setTotpFactorId(verifiedTotp.id);
+            setStep(2);
+            setLoading(false);
+            return;
+          }
+        } catch (mfaErr) {
+          console.warn("MFA factor inspection notice:", mfaErr);
+        }
+
+        // If no MFA enrolled, authenticated admin session is ready
+        onLoginSuccess();
       } catch (err) {
-        setStep(2);
+        setError(err.message || 'Authentication error.');
       } finally {
         setLoading(false);
       }
     }
   };
 
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
     if (!twoFACode || twoFACode.length !== 6) {
       setError('Enter a valid 6-digit 2FA authentication token.');
       return;
     }
+    setLoading(true);
     setError('');
-    onLoginSuccess();
+
+    try {
+      if (totpFactorId) {
+        const { data: challengeData, error: challengeError } = await supabase.auth.mfa.challenge({
+          factorId: totpFactorId,
+        });
+        if (challengeError) throw challengeError;
+
+        const { error: verifyError } = await supabase.auth.mfa.verify({
+          factorId: totpFactorId,
+          challengeId: challengeData.id,
+          code: twoFACode,
+        });
+        if (verifyError) throw verifyError;
+      }
+      onLoginSuccess();
+    } catch (err) {
+      setError(err.message || 'Failed to verify 2FA token. Please check code and try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -186,7 +241,7 @@ export default function LoginView({ onLoginSuccess }) {
               <input
                 id="email-input"
                 type="email"
-                placeholder={isSignUp ? "username@admin.campusstay.com" : "admin@campusstay.com"}
+                placeholder={isSignUp ? "admin@organization.com" : "admin@campusstay.com"}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required

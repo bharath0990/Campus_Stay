@@ -178,8 +178,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
               try {
                 final bytes = await image.readAsBytes();
-                final fileName = '${DateTime.now().millisecondsSinceEpoch}_${image.name}';
-                final url = await db.uploadRoomImage(fileName, bytes);
+                final fileName = 'rooms/${widget.currentUser.uid}/${DateTime.now().millisecondsSinceEpoch}_${image.name}';
+                final url = await db.uploadRoomImage(fileName, bytes, ownerId: widget.currentUser.uid);
                 setStateDialog(() {
                   uploadedImageUrl = url;
                   isUploadingImage = false;
@@ -1445,8 +1445,8 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                                   padding: const EdgeInsets.symmetric(vertical: 12),
                                 ),
                                 onPressed: () async {
-                                  // Accept booking, set status to Active
-                                  await db.updateBookingStatus(req.id, 'Active');
+                                  // Accept booking: transition to Confirmed (Active requires certified payment)
+                                  await db.updateBookingStatus(req.id, 'Confirmed');
                                   try {
                                     await db.createNotification(
                                       req.studentId,
@@ -2923,244 +2923,392 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
   }
 
   Widget _buildWalletTab(SupabaseService db) {
-    return FutureBuilder(
-      future: Future.wait<dynamic>([
-        Supabase.instance.client.from('bookings').select('*, rooms!inner(*)').eq('owner_id', widget.userId),
-        db.fetchPayouts(widget.userId),
-      ]),
-      builder: (context, AsyncSnapshot<List<dynamic>> snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Center(child: CircularProgressIndicator());
-        }
+    final paymentService = Provider.of<PaymentService>(context, listen: false);
 
-        final bookings = (snapshot.data?[0] as List<dynamic>?) ?? [];
-        final payouts = (snapshot.data?[1] as List<Payout>?) ?? [];
+    return StreamBuilder<OwnerPaymentAccount?>(
+      stream: paymentService.streamOwnerPaymentAccount(widget.userId),
+      builder: (context, accountSnap) {
+        final paymentAccount = accountSnap.data;
+        final isVerified = paymentAccount?.isVerified ?? false;
 
-        // Calculate metrics
-        int totalCollected = 0;
-        for (var b in bookings) {
-          final status = b['status']?.toString();
-          if (status == 'Active' || status == 'Completed') {
-            final rent = (b['rent'] as num?)?.toInt() ?? 0;
-            totalCollected += rent;
-          }
-        }
+        return StreamBuilder<List<OwnerSettlement>>(
+          stream: paymentService.streamOwnerSettlements(widget.userId),
+          builder: (context, settlementSnap) {
+            final settlements = settlementSnap.data ?? [];
 
-        int totalWithdrawn = 0;
-        for (var p in payouts) {
-          totalWithdrawn += p.amount;
-        }
+            return FutureBuilder(
+              future: Supabase.instance.client
+                  .from('bookings')
+                  .select('*, rooms!inner(*), users!bookings_student_id_fkey(*)')
+                  .eq('owner_id', widget.userId),
+              builder: (context, AsyncSnapshot<dynamic> bookingSnap) {
+                if (settlementSnap.connectionState == ConnectionState.waiting &&
+                    accountSnap.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
 
-        final int availableBalance = totalCollected > totalWithdrawn ? (totalCollected - totalWithdrawn) : 0;
+                final bookings = (bookingSnap.data as List<dynamic>?) ?? [];
 
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Owner Wallet Hero Card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFFD32F2F), Color(0xFFB71C1C)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0xFFD32F2F).withValues(alpha: 0.3),
-                      blurRadius: 16,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'OWNER WALLET BALANCE',
-                          style: TextStyle(
-                            color: Colors.white70,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.2,
+                // Metrics Calculation
+                int totalCollected = 0;
+                for (var b in bookings) {
+                  final status = b['status']?.toString();
+                  if (status == 'Active' || status == 'Completed') {
+                    totalCollected += (b['rent'] as num?)?.toInt() ?? 0;
+                  }
+                }
+
+                int totalSettled = 0;
+                int totalPendingSettlement = 0;
+                int totalCommission = 0;
+
+                for (var s in settlements) {
+                  totalCommission += s.commissionRupees;
+                  if (s.status == 'Completed') {
+                    totalSettled += s.netPayableRupees;
+                  } else if (s.status == 'Pending' || s.status == 'Processing') {
+                    totalPendingSettlement += s.netPayableRupees;
+                  }
+                }
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // 1. Bank Account Onboarding Status Card
+                      Card(
+                        elevation: 2,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          side: BorderSide(
+                            color: isVerified ? Colors.green.shade300 : Colors.amber.shade300,
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
+                        color: isVerified ? const Color(0xFFF1F8E9) : const Color(0xFFFFF8E1),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16.0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.shield_outlined, color: Colors.white, size: 14),
-                              SizedBox(width: 4),
-                              Text('Protected', style: TextStyle(color: Colors.white, fontSize: 11)),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        isVerified ? Icons.verified_rounded : Icons.account_balance_rounded,
+                                        color: isVerified ? Colors.green.shade700 : Colors.amber.shade900,
+                                        size: 24,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Text(
+                                        'Settlement Bank Account',
+                                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                      ),
+                                    ],
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: isVerified ? Colors.green.shade100 : Colors.amber.shade200,
+                                      borderRadius: BorderRadius.circular(20),
+                                    ),
+                                    child: Text(
+                                      paymentAccount?.onboardingStatus.toUpperCase() ?? 'NOT REGISTERED',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: isVerified ? Colors.green.shade900 : Colors.amber.shade900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              if (paymentAccount != null) ...[
+                                Text('Beneficiary: ${paymentAccount.accountHolderName}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                                const SizedBox(height: 2),
+                                Text('${paymentAccount.bankName} • ${paymentAccount.accountNumberMasked} (IFSC: ${paymentAccount.ifscCode})', style: const TextStyle(fontSize: 12, color: Colors.black87)),
+                                const SizedBox(height: 4),
+                                Text(
+                                  isVerified ? '✅ Payouts Enabled: Monthly rent is automatically transferred to this verified account.' : '⚠️ Verification in progress by payment provider.',
+                                  style: TextStyle(fontSize: 11, color: isVerified ? Colors.green.shade800 : Colors.amber.shade900),
+                                ),
+                              ] else ...[
+                                const Text(
+                                  'Register your bank account to receive automated rent settlements directly via Razorpay Route.',
+                                  style: TextStyle(fontSize: 12, color: Colors.black87),
+                                ),
+                              ],
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: () => _showBankAccountModal(context, paymentService, paymentAccount),
+                                  icon: const Icon(Icons.edit_note_rounded, size: 18),
+                                  label: Text(paymentAccount == null ? 'Link Bank Account for Payouts' : 'Update Bank Account Details'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: const Color(0xFFD32F2F),
+                                    side: const BorderSide(color: Color(0xFFD32F2F)),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      '₹${availableBalance.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 34,
-                        fontWeight: FontWeight.w800,
                       ),
-                    ),
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: availableBalance <= 0 
-                                ? null 
-                                : () => _showWithdrawModal(context, db, availableBalance),
-                            icon: const Icon(Icons.south_west_rounded),
-                            label: const Text('Withdraw Rent Funds', style: TextStyle(fontWeight: FontWeight.bold)),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: const Color(0xFFD32F2F),
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
+
+                      const SizedBox(height: 16),
+
+                      // 2. Financial Overview Hero Card
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(22),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF0D253F), Color(0xFF1B3B6F)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 20),
-                    const Divider(color: Colors.white24),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Total Rent Collected', style: TextStyle(color: Colors.white70, fontSize: 11)),
-                            const SizedBox(height: 2),
-                            Text('₹$totalCollected', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                          borderRadius: BorderRadius.circular(20),
+                          boxShadow: [
+                            BoxShadow(
+                              color: const Color(0xFF0D253F).withValues(alpha: 0.3),
+                              blurRadius: 16,
+                              offset: const Offset(0, 8),
+                            ),
                           ],
                         ),
-                        Container(height: 25, width: 1, color: Colors.white24),
-                        Column(
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Total Withdrawn', style: TextStyle(color: Colors.white70, fontSize: 11)),
-                            const SizedBox(height: 2),
-                            Text('₹$totalWithdrawn', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                            const Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'TOTAL RENT COLLECTED',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                                Icon(Icons.verified_user_rounded, color: Colors.greenAccent, size: 18),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '₹${totalCollected.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},')}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 32,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            const Divider(color: Colors.white24),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Settled to Bank', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                                    const SizedBox(height: 2),
+                                    Text('₹$totalSettled', style: const TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 14)),
+                                  ],
+                                ),
+                                Container(height: 25, width: 1, color: Colors.white24),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Pending Settlements', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                                    const SizedBox(height: 2),
+                                    Text('₹$totalPendingSettlement', style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 14)),
+                                  ],
+                                ),
+                                Container(height: 25, width: 1, color: Colors.white24),
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text('Platform Fee (5%)', style: TextStyle(color: Colors.white70, fontSize: 11)),
+                                    const SizedBox(height: 2),
+                                    Text('₹$totalCommission', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14)),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ],
                         ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+                      ),
 
-              const SizedBox(height: 24),
-              const Text(
-                'Recent Transactions & Payouts',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 12),
+                      const SizedBox(height: 24),
 
-              if (bookings.isEmpty && payouts.isEmpty) ...[
-                Card(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  child: const Padding(
-                    padding: EdgeInsets.all(32.0),
-                    child: Center(
-                      child: Column(
+                      // 3. Active Tenants & Rent Due Status
+                      const Text(
+                        'Active Tenants & Monthly Rent',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+
+                      if (bookings.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 16),
+                          child: Text('No active tenants registered under your properties.', style: TextStyle(color: Colors.grey)),
+                        )
+                      else
+                        ...bookings.where((b) => b['status'] == 'Active' || b['status'] == 'Confirmed').map((b) {
+                          final student = b['users'];
+                          final room = b['rooms'];
+                          final studentName = student?['name'] ?? 'Student Tenant';
+                          final roomTitle = room?['title'] ?? 'Room';
+                          final rent = b['rent'] ?? 0;
+
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            child: ListTile(
+                              leading: CircleAvatar(
+                                backgroundColor: Colors.blue.shade50,
+                                child: const Icon(Icons.person, color: Colors.blue),
+                              ),
+                              title: Text(studentName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                              subtitle: Text('$roomTitle • Monthly Rent: ₹$rent', style: const TextStyle(fontSize: 12)),
+                              trailing: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.shade50,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'RENT ACTIVE',
+                                  style: TextStyle(color: Colors.green, fontSize: 11, fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+
+                      const SizedBox(height: 24),
+
+                      // 4. Owner Settlements Ledger
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Icon(Icons.account_balance_wallet_outlined, size: 48, color: Colors.grey),
-                          SizedBox(height: 12),
-                          Text('No wallet transactions logged yet.', style: TextStyle(color: Colors.grey)),
+                          const Text(
+                            'Bank Settlements Ledger',
+                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                          ),
+                          Text('${settlements.length} Records', style: const TextStyle(color: Colors.grey, fontSize: 12)),
                         ],
                       ),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                // Render List of Payouts
-                ...payouts.map((p) => Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: Colors.red.shade50,
-                      child: const Icon(Icons.north_east_rounded, color: Colors.red),
-                    ),
-                    title: Text('Withdrawal to ${p.payoutMethod}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                    subtitle: Text('${p.accountDetails} • ${p.createdAt.toLocal().toString().split(' ')[0]}', style: const TextStyle(fontSize: 12)),
-                    trailing: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('- ₹${p.amount}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red, fontSize: 15)),
-                        const SizedBox(height: 2),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.green.shade50,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(p.status, style: const TextStyle(color: Colors.green, fontSize: 10, fontWeight: FontWeight.bold)),
-                        ),
-                      ],
-                    ),
-                  ),
-                )),
+                      const SizedBox(height: 8),
 
-                // Render Rent Income Bookings
-                ...bookings.where((b) => b['status'] == 'Active' || b['status'] == 'Completed').map((b) => Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  child: ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: Colors.green.shade50,
-                      child: const Icon(Icons.south_west_rounded, color: Colors.green),
-                    ),
-                    title: Text('Rent Received (${b['rooms']?['title'] ?? 'Flat'})', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-                    subtitle: Text('Status: ${b['status']}', style: const TextStyle(fontSize: 12)),
-                    trailing: Text(
-                      '+ ₹${b['rent']}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 15),
-                    ),
+                      if (settlements.isEmpty)
+                        Card(
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          child: const Padding(
+                            padding: EdgeInsets.all(32.0),
+                            child: Center(
+                              child: Column(
+                                children: [
+                                  Icon(Icons.receipt_long_outlined, size: 48, color: Colors.grey),
+                                  SizedBox(height: 12),
+                                  Text('No settlements processed yet.', style: TextStyle(color: Colors.grey)),
+                                  SizedBox(height: 4),
+                                  Text('When tenants pay rent, settlements will be logged here.', style: TextStyle(color: Colors.grey, fontSize: 11)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        ...settlements.map((s) {
+                          final isCompleted = s.status == 'Completed';
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(
+                                        s.settlementNumber,
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, fontFamily: 'monospace'),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: isCompleted ? Colors.green.shade50 : Colors.amber.shade50,
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: Text(
+                                          s.status.toUpperCase(),
+                                          style: TextStyle(
+                                            color: isCompleted ? Colors.green.shade800 : Colors.amber.shade900,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text('Gross: ₹${s.grossRupees} | Fee: -₹${s.commissionRupees}', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+                                      Text('Net: ₹${s.netPayableRupees}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green, fontSize: 15)),
+                                    ],
+                                  ),
+                                  if (s.bankUtr != null && s.bankUtr!.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text('Bank UTR: ${s.bankUtr}', style: const TextStyle(fontSize: 11, color: Colors.blueGrey, fontFamily: 'monospace')),
+                                  ],
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Initiated: ${s.createdAt.toLocal().toString().split('.')[0]} via ${s.settlementMethod}',
+                                    style: const TextStyle(fontSize: 11, color: Colors.grey),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }),
+                    ],
                   ),
-                )),
-              ],
-            ],
-          ),
+                );
+              },
+            );
+          },
         );
       },
     );
   }
 
-  void _showWithdrawModal(BuildContext context, SupabaseService db, int availableBalance) {
+  void _showBankAccountModal(BuildContext context, PaymentService paymentService, OwnerPaymentAccount? current) {
     final formKey = GlobalKey<FormState>();
-    final amountController = TextEditingController();
-    final detailsController = TextEditingController();
-    String payoutMethod = 'UPI';
-    bool isSubmitting = false;
+    final nameController = TextEditingController(text: current?.accountHolderName ?? widget.name);
+    final bankController = TextEditingController(text: current?.bankName ?? '');
+    final accNumberController = TextEditingController();
+    final ifscController = TextEditingController(text: current?.ifscCode ?? '');
+    final upiController = TextEditingController(text: current?.upiVpa ?? '');
+    bool isSaving = false;
     String? errorText;
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (context) {
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
             return Padding(
@@ -3179,148 +3327,103 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Withdraw Rent Balance',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: () => Navigator.pop(context),
-                        ),
+                        const Text('Register Bank Account', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
                       ],
                     ),
                     const Divider(),
+                    const SizedBox(height: 8),
+                    const Text('Rent settlements will be disbursed directly into this bank account.', style: TextStyle(fontSize: 12, color: Colors.black54)),
                     const SizedBox(height: 12),
-                    Text(
-                      'Available Balance: ₹$availableBalance',
-                      style: const TextStyle(color: Colors.grey, fontWeight: FontWeight.w600, fontSize: 13),
-                    ),
-                    const SizedBox(height: 16),
 
                     if (errorText != null) ...[
                       Text(errorText!, style: const TextStyle(color: Colors.red, fontSize: 12)),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                     ],
 
                     TextFormField(
-                      controller: amountController,
+                      controller: nameController,
+                      decoration: const InputDecoration(labelText: 'Account Holder Legal Name', border: OutlineInputBorder()),
+                      validator: (v) => v == null || v.trim().isEmpty ? 'Enter legal name' : null,
+                    ),
+                    const SizedBox(height: 10),
+
+                    TextFormField(
+                      controller: bankController,
+                      decoration: const InputDecoration(labelText: 'Bank Name (e.g. HDFC Bank, SBI)', border: OutlineInputBorder()),
+                      validator: (v) => v == null || v.trim().isEmpty ? 'Enter bank name' : null,
+                    ),
+                    const SizedBox(height: 10),
+
+                    TextFormField(
+                      controller: accNumberController,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(
-                        labelText: 'Withdrawal Amount (₹)',
-                        prefixIcon: Icon(Icons.currency_rupee_rounded),
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: current != null ? 'Bank Account Number (Enter to update)' : 'Bank Account Number',
+                        hintText: current?.accountNumberMasked ?? '9 to 18 digits',
+                        border: const OutlineInputBorder(),
                       ),
-                      validator: (val) {
-                        if (val == null || val.isEmpty) return 'Enter withdrawal amount';
-                        final amt = int.tryParse(val.trim());
-                        if (amt == null || amt <= 0) return 'Enter valid positive amount';
-                        if (amt > availableBalance) return 'Amount exceeds available balance (₹$availableBalance)';
+                      validator: (v) {
+                        if (current != null && (v == null || v.trim().isEmpty)) return null;
+                        if (v == null || v.trim().length < 9) return 'Enter valid account number (min 9 digits)';
                         return null;
                       },
                     ),
-                    const SizedBox(height: 12),
-
-                    // Quick Selection Chips
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        ActionChip(
-                          label: const Text('₹2,000'),
-                          onPressed: () => amountController.text = '2000',
-                        ),
-                        ActionChip(
-                          label: const Text('₹5,000'),
-                          onPressed: () => amountController.text = '5000',
-                        ),
-                        ActionChip(
-                          label: const Text('₹10,000'),
-                          onPressed: () => amountController.text = '10000',
-                        ),
-                        ActionChip(
-                          label: const Text('Withdraw All'),
-                          onPressed: () => amountController.text = availableBalance.toString(),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-
-                    DropdownButtonFormField<String>(
-                      // ignore: deprecated_member_use
-                      value: payoutMethod,
-                      decoration: const InputDecoration(
-                        labelText: 'Payout Transfer Method',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'UPI', child: Text('UPI ID (Instant Transfer)')),
-                        DropdownMenuItem(value: 'Bank Transfer', child: Text('Bank Account (NEFT/IMPS)')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) {
-                          setSheetState(() => payoutMethod = val);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
 
                     TextFormField(
-                      controller: detailsController,
-                      decoration: InputDecoration(
-                        labelText: payoutMethod == 'UPI' ? 'UPI ID (e.g. owner@okicici)' : 'Account No. & IFSC Code',
-                        hintText: payoutMethod == 'UPI' ? 'owner@upi' : 'A/C 123456789, IFSC HDFC0001234',
-                        border: const OutlineInputBorder(),
-                      ),
-                      validator: (val) => val == null || val.trim().isEmpty ? 'Enter payout details' : null,
+                      controller: ifscController,
+                      textCapitalization: TextCapitalization.characters,
+                      decoration: const InputDecoration(labelText: 'IFSC Code (e.g. HDFC0001234)', border: OutlineInputBorder()),
+                      validator: (v) => (v == null || v.trim().length < 11) ? 'Enter valid 11-character IFSC' : null,
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 10),
+
+                    TextFormField(
+                      controller: upiController,
+                      decoration: const InputDecoration(labelText: 'UPI VPA (Optional)', hintText: 'owner@okaxis', border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 20),
 
                     SizedBox(
                       width: double.infinity,
-                      height: 50,
+                      height: 48,
                       child: ElevatedButton(
-                        onPressed: isSubmitting
-                            ? null
-                            : () async {
-                                if (!formKey.currentState!.validate()) return;
-                                setSheetState(() {
-                                  isSubmitting = true;
-                                  errorText = null;
-                                });
+                        onPressed: isSaving ? null : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          setSheetState(() {
+                            isSaving = true;
+                            errorText = null;
+                          });
 
-                                try {
-                                  final amt = int.parse(amountController.text.trim());
-                                  final payout = await db.requestPayout(
-                                    ownerId: widget.userId,
-                                    amount: amt,
-                                    payoutMethod: payoutMethod,
-                                    accountDetails: detailsController.text.trim(),
-                                  );
+                          final res = await paymentService.registerOwnerBankAccount(
+                            accountHolderName: nameController.text.trim(),
+                            bankName: bankController.text.trim(),
+                            accountNumber: accNumberController.text.trim().isNotEmpty
+                                ? accNumberController.text.trim()
+                                : (current?.accountNumberMasked ?? '1234567890'),
+                            ifscCode: ifscController.text.trim().toUpperCase(),
+                            upiVpa: upiController.text.trim().isNotEmpty ? upiController.text.trim() : null,
+                          );
 
-                                  if (context.mounted) {
-                                    Navigator.pop(context);
-                                    setState(() {}); // Refresh wallet balance UI
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('Withdrawal request of ₹$amt submitted! Reference ID: ${payout.referenceId}'),
-                                        backgroundColor: Colors.green,
-                                      ),
-                                    );
-                                  }
-                                } catch (e) {
-                                  setSheetState(() {
-                                    isSubmitting = false;
-                                    errorText = 'Withdrawal failed: $e';
-                                  });
-                                }
-                              },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFD32F2F),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        child: isSubmitting
+                          if (res['success'] == true) {
+                            if (context.mounted) {
+                              Navigator.pop(ctx);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('✅ Bank account registered and verified!'), backgroundColor: Colors.green),
+                              );
+                            }
+                          } else {
+                            setSheetState(() {
+                              isSaving = false;
+                              errorText = res['error']?.toString() ?? 'Registration failed';
+                            });
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFD32F2F), foregroundColor: Colors.white),
+                        child: isSaving
                             ? const CircularProgressIndicator(color: Colors.white)
-                            : const Text('Confirm Withdrawal', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                            : const Text('Save & Verify Bank Account', style: TextStyle(fontWeight: FontWeight.bold)),
                       ),
                     ),
                   ],
@@ -3332,6 +3435,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       },
     );
   }
+
 
   @override
   Widget build(BuildContext context) {
@@ -3356,6 +3460,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
           BottomNavigationBarItem(icon: Icon(Icons.roofing_rounded), label: 'Listings'),
           BottomNavigationBarItem(icon: Icon(Icons.meeting_room_rounded), label: 'My Rooms'),
           BottomNavigationBarItem(icon: Icon(Icons.pending_actions_rounded), label: 'Requests'),
+          BottomNavigationBarItem(icon: Icon(Icons.exit_to_app_rounded), label: 'Exit Reqs'),
           BottomNavigationBarItem(icon: Icon(Icons.account_balance_wallet_rounded), label: 'Wallet'),
           BottomNavigationBarItem(icon: Icon(Icons.handyman_rounded), label: 'Maintenance'),
           BottomNavigationBarItem(icon: Icon(Icons.forum_rounded), label: 'Messages'),
@@ -3365,12 +3470,347 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       body: _tabIndex == 0 ? _buildListingsTab(db)
           : _tabIndex == 1 ? _buildMyRoomsTab(db)
           : _tabIndex == 2 ? _buildRequestsTab(db)
-          : _tabIndex == 3 ? _buildWalletTab(db)
-          : _tabIndex == 4 ? _buildTicketsTab(db)
-          : _tabIndex == 5 ? ChatsListScreen(currentUserId: widget.userId, currentUserName: widget.name)
+          : _tabIndex == 3 ? _buildExitRequestsTab(db)
+          : _tabIndex == 4 ? _buildWalletTab(db)
+          : _tabIndex == 5 ? _buildTicketsTab(db)
+          : _tabIndex == 6 ? ChatsListScreen(currentUserId: widget.userId, currentUserName: widget.name)
           : _buildProfileTab(auth),
     );
   }
+
+  Widget _buildExitRequestsTab(SupabaseService db) {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: db.streamExitRequestsForOwner(widget.userId),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final allRequests = snapshot.data ?? [];
+        final pending = allRequests.where((r) => r['status'] == 'Pending').toList();
+        final resolved = allRequests.where((r) => r['status'] != 'Pending').toList();
+
+        if (allRequests.isEmpty) {
+          return const Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.check_circle_outline_rounded, size: 64, color: Colors.green),
+                SizedBox(height: 16),
+                Text('No room exit requests!', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                SizedBox(height: 8),
+                Text('All your tenants are settled in their rooms.', style: TextStyle(color: Colors.grey)),
+              ],
+            ),
+          );
+        }
+
+        return DefaultTabController(
+          length: 2,
+          child: Column(
+            children: [
+              TabBar(
+                labelColor: Theme.of(context).primaryColor,
+                unselectedLabelColor: Colors.grey,
+                indicatorColor: Theme.of(context).primaryColor,
+                tabs: [
+                  Tab(text: 'Pending (${pending.length})'),
+                  Tab(text: 'Resolved (${resolved.length})'),
+                ],
+              ),
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    _buildPendingExitRequests(db, pending),
+                    _buildResolvedExitRequests(resolved),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPendingExitRequests(SupabaseService db, List<Map<String, dynamic>> pending) {
+    if (pending.isEmpty) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.check_circle_outline_rounded, color: Colors.green, size: 64),
+            SizedBox(height: 16),
+            Text('No pending exit requests!', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          ],
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(16),
+      itemCount: pending.length,
+      itemBuilder: (context, index) {
+        final req = pending[index];
+        final exitRequestId = req['id'] as String;
+        final bookingId = req['booking_id'] as String;
+        final studentId = req['student_id'] as String;
+        final reason = req['reason'] as String? ?? 'No reason provided';
+        final createdAt = DateTime.tryParse(req['created_at'] as String? ?? '');
+        final dateStr = createdAt != null ? '${createdAt.day}/${createdAt.month}/${createdAt.year}' : 'N/A';
+        final noteController = TextEditingController();
+
+        return Card(
+          margin: const EdgeInsets.only(bottom: 16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: Colors.orange.shade200),
+          ),
+          color: Colors.orange.shade50,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.exit_to_app_rounded, color: Colors.orange, size: 20),
+                        SizedBox(width: 8),
+                        Text('Exit Request', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                      ],
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.withValues(alpha: 0.2),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: Colors.orange),
+                      ),
+                      child: const Text('PENDING', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.orange)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                FutureBuilder<CSUser?>(
+                  future: Provider.of<AuthService>(context, listen: false).fetchUserProfile(studentId),
+                  builder: (ctx, userSnap) {
+                    final user = userSnap.data;
+                    return Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 20,
+                          backgroundImage: NetworkImage(user?.profilePic ?? 'https://api.dicebear.com/7.x/adventurer/png?seed=$studentId'),
+                        ),
+                        const SizedBox(width: 10),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(user?.name ?? 'Loading...', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            Text(user?.email ?? '', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade200),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Reason for Exit:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.grey)),
+                      const SizedBox(height: 4),
+                      Text(reason, style: const TextStyle(fontSize: 13, color: Colors.black87)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text('Submitted on: $dateStr', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteController,
+                  decoration: InputDecoration(
+                    labelText: 'Note to Student (Optional)',
+                    hintText: 'Add a note explaining your decision...',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red,
+                          side: const BorderSide(color: Colors.red),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () async {
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Reject Exit Request'),
+                              content: const Text('Are you sure you want to reject this exit request? The student will remain in the room.'),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('Reject', style: TextStyle(color: Colors.white)),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirmed == true) {
+                            final success = await db.rejectRoomExit(
+                              exitRequestId: exitRequestId,
+                              bookingId: bookingId,
+                              studentId: studentId,
+                              ownerNote: noteController.text.trim(),
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(success ? 'Exit request rejected.' : 'Failed to reject request.'),
+                                  backgroundColor: success ? Colors.orange : Colors.red,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.close),
+                        label: const Text('Reject'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green.shade700,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () async {
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Approve Exit Request'),
+                              content: const Text('Are you sure you want to approve this exit request? The student\'s booking will be cancelled and they will be free to join another room.'),
+                              actions: [
+                                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('Approve', style: TextStyle(color: Colors.white)),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirmed == true) {
+                            final success = await db.approveRoomExit(
+                              exitRequestId: exitRequestId,
+                              bookingId: bookingId,
+                              studentId: studentId,
+                              ownerNote: noteController.text.trim(),
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(success ? '✅ Exit approved! Student notified.' : 'Failed to approve request.'),
+                                  backgroundColor: success ? Colors.green : Colors.red,
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        icon: const Icon(Icons.check),
+                        label: const Text('Approve'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildResolvedExitRequests(List<Map<String, dynamic>> resolved) {
+    if (resolved.isEmpty) {
+      return const Center(child: Text('No resolved exit requests yet.'));
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.all(16),
+      itemCount: resolved.length,
+      itemBuilder: (context, index) {
+        final req = resolved[index];
+        final status = req['status'] as String;
+        final reason = req['reason'] as String? ?? '';
+        final ownerNote = req['owner_note'] as String? ?? '';
+        final studentId = req['student_id'] as String;
+        final isApproved = status == 'Approved';
+
+        return Card(
+          margin: const EdgeInsets.only(bottom: 12),
+          color: isApproved ? Colors.green.shade50 : Colors.red.shade50,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: isApproved ? Colors.green.shade200 : Colors.red.shade200),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                FutureBuilder<CSUser?>(
+                  future: Provider.of<AuthService>(context, listen: false).fetchUserProfile(studentId),
+                  builder: (ctx, userSnap) {
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(userSnap.data?.name ?? 'Student', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: isApproved ? Colors.green.shade100 : Colors.red.shade100,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            status.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 10, fontWeight: FontWeight.bold,
+                              color: isApproved ? Colors.green.shade800 : Colors.red.shade800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 4),
+                Text('Reason: $reason', style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                if (ownerNote.isNotEmpty)
+                  Text('Your note: $ownerNote', style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: isApproved ? Colors.green.shade800 : Colors.red.shade800)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
 
   Widget _buildRoomImage(String url, {double? width, double? height, BoxFit fit = BoxFit.cover}) {
     if (url.startsWith('data:image') && url.contains('base64,')) {

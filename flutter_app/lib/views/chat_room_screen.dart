@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
@@ -90,8 +90,8 @@ class _ChatRoomScreenState extends State<ChatRoomScreen> {
 
     try {
       final bytes = await image.readAsBytes();
-      final fileName = 'chat_${widget.chatRoomId}_${DateTime.now().millisecondsSinceEpoch}_${image.name}';
-      final url = await db.uploadRoomImage(fileName, bytes);
+      final fileName = 'chat/${widget.currentUserId}/${widget.chatRoomId}_${DateTime.now().millisecondsSinceEpoch}_${image.name}';
+      final url = await db.uploadRoomImage(fileName, bytes, ownerId: widget.currentUserId);
       
       await chatService.sendMessage(
         widget.chatRoomId,

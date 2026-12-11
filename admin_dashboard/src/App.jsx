@@ -6,10 +6,11 @@ import RoomApprovals from './views/RoomApprovals';
 import ComplaintsList from './views/ComplaintsList';
 import GoToMarketStrategy from './views/GoToMarketStrategy';
 import UserManagement from './views/UserManagement';
+import PaymentManagementView from './views/PaymentManagementView';
 
 // Supabase Connection initialization
 const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL || 'https://qynghqgbitcbczvfervg.supabase.co';
-const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || 'sb_publishable_u63gxFokU3EOzGIPFIIXCg_R0TTYaxt';
+const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5bmdocWdiaXRjYmN6dmZlcnZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1ODQwMjQsImV4cCI6MjA5NjE2MDAyNH0.Bu5Zb5a9y2_mUfTB9TaPW1_fgPRce4VzLPgwWjucwJg';
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 export default function App() {
@@ -17,6 +18,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
   const [connectionMode, setConnectionMode] = useState('Mock Session');
   const [isVerificationFlow, setIsVerificationFlow] = useState(false);
+  const [adminUser, setAdminUser] = useState(null);
+  const [adminRole, setAdminRole] = useState('admin');
 
   useEffect(() => {
     // Check if the URL hash contains access token (redirect from Supabase Verify Link)
@@ -29,6 +32,31 @@ export default function App() {
       setConnectionMode('Live Supabase');
     }
   }, []);
+
+  useEffect(() => {
+    async function checkAdminSession() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          setAdminUser(user);
+          const { data: roleData } = await supabase
+            .from('admin_user_roles')
+            .select('role')
+            .eq('user_id', user.id)
+            .eq('is_active', true)
+            .maybeSingle();
+          if (roleData?.role) {
+            setAdminRole(roleData.role);
+          }
+        }
+      } catch (err) {
+        console.warn("Session check fallback:", err);
+      }
+    }
+    if (isAuthenticated) {
+      checkAdminSession();
+    }
+  }, [isAuthenticated]);
 
   if (isVerificationFlow) {
     return <EmailVerificationCallback />;
@@ -73,6 +101,14 @@ export default function App() {
             style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '12px', padding: '14px' }}
           >
             📊 System Analytics
+          </button>
+          <button 
+            id="tab-payments"
+            className={activeTab === 'payments' ? '' : 'secondary'}
+            onClick={() => setActiveTab('payments')}
+            style={{ width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', gap: '12px', padding: '14px' }}
+          >
+            💳 Payment Management
           </button>
           <button 
             id="tab-approvals"
@@ -151,13 +187,14 @@ export default function App() {
           </div>
           <div style={{ display: 'flex', gap: '12px' }}>
             <div className="glass" style={{ padding: '10px 18px', fontSize: '13px', borderRadius: 'var(--radius-md)', border: '1px solid rgba(99, 102, 241, 0.2)', background: 'rgba(99, 102, 241, 0.05)' }}>
-              🔑 Custom Claim: <span style={{ color: 'var(--primary)', fontWeight: 'bold' }}>role="admin"</span>
+              🛡️ Authoritative Role: <span style={{ color: 'var(--primary)', fontWeight: 'bold' }}>role="{adminRole}"</span> {adminUser?.email ? `(${adminUser.email})` : ''}
             </div>
           </div>
         </header>
 
         <div className="fade-in" style={{ flex: 1 }}>
           {activeTab === 'overview' && <DashboardOverview />}
+          {activeTab === 'payments' && <PaymentManagementView />}
           {activeTab === 'approvals' && <RoomApprovals />}
           {activeTab === 'complaints' && <ComplaintsList />}
           {activeTab === 'gtm' && <GoToMarketStrategy />}

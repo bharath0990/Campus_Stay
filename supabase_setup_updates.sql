@@ -30,6 +30,10 @@ ON storage.objects FOR INSERT
 WITH CHECK (
   bucket_id = 'room-images' 
   AND auth.role() = 'authenticated'
+  AND (
+    (storage.foldername(name))[1] = auth.uid()::text 
+    OR (storage.foldername(name))[1] IN ('rooms', 'avatars')
+  )
 );
 
 CREATE POLICY "Allow Authenticated Users to Update"
@@ -37,6 +41,11 @@ ON storage.objects FOR UPDATE
 USING (
   bucket_id = 'room-images'
   AND auth.role() = 'authenticated'
+  AND (
+    (storage.foldername(name))[1] = auth.uid()::text
+    OR auth.uid() = owner
+    OR public.is_admin()
+  )
 );
 
 CREATE POLICY "Allow Authenticated Users to Delete"
@@ -44,6 +53,11 @@ ON storage.objects FOR DELETE
 USING (
   bucket_id = 'room-images'
   AND auth.role() = 'authenticated'
+  AND (
+    (storage.foldername(name))[1] = auth.uid()::text
+    OR auth.uid() = owner
+    OR public.is_admin()
+  )
 );
 
 -- =============================================================
@@ -107,9 +121,10 @@ USING (true);
 
 DROP POLICY IF EXISTS "Users profiles are viewable by authenticated users" ON public.users;
 DROP POLICY IF EXISTS "Users profiles are viewable by everyone" ON public.users;
-CREATE POLICY "Users profiles are viewable by everyone"
+DROP POLICY IF EXISTS "Users can view own profile or admins can view all" ON public.users;
+CREATE POLICY "Users can view own profile or admins can view all"
 ON public.users FOR SELECT
-USING (true);
+USING (auth.uid() = id OR public.is_admin());
 
 DROP POLICY IF EXISTS "Reviews are readable by anyone authenticated" ON public.room_reviews;
 DROP POLICY IF EXISTS "Reviews are readable by everyone" ON public.room_reviews;
@@ -118,19 +133,19 @@ ON public.room_reviews FOR SELECT
 USING (true);
 
 -- =============================================================
--- 8. Open RLS Policies for UPDATE Queries (resolves admin approvals and complaints updates)
+-- 8. Secure RLS Policies for UPDATE Queries
 -- =============================================================
 DROP POLICY IF EXISTS "Owners can update their own rooms" ON public.rooms;
 CREATE POLICY "Owners can update their own rooms"
 ON public.rooms FOR UPDATE
-USING (true)
-WITH CHECK (true);
+USING (auth.uid() = owner_id OR public.is_admin())
+WITH CHECK (auth.uid() = owner_id OR public.is_admin());
 
 DROP POLICY IF EXISTS "Admins can update complaints" ON public.complaints;
 CREATE POLICY "Admins can update complaints"
 ON public.complaints FOR UPDATE
-USING (true)
-WITH CHECK (true);
+USING (public.is_admin())
+WITH CHECK (public.is_admin());
 
 -- =============================================================
 -- 9. Update handle_new_user trigger to support Google OAuth Profile Picture Sync
@@ -187,7 +202,7 @@ begin
 
   return new;
 end;
-$$ language plpgsql security definer;
+$$ language plpgsql security definer set search_path = public, pg_temp;
 
 -- Re-bind the user signup trigger to be absolutely sure it is active
 drop trigger if exists on_auth_user_created on auth.users;
@@ -248,19 +263,40 @@ CREATE TABLE IF NOT EXISTS public.room_bills (
   created_at timestamp with time zone DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
+-- Create helper if not already created
+CREATE OR REPLACE FUNCTION public.get_user_room_ids(user_id uuid)
+RETURNS SETOF uuid AS $$
+  SELECT room_id FROM public.bookings WHERE student_id = user_id AND status IN ('Active', 'Confirmed');
+$$ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp;
+
 -- Enable RLS on room_bills
 ALTER TABLE public.room_bills ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Room bills are readable by everyone" ON public.room_bills;
 DROP POLICY IF EXISTS "Room bills are manageable by anyone" ON public.room_bills;
+DROP POLICY IF EXISTS "Room bills are readable by roommates, owner, or admin" ON public.room_bills;
+DROP POLICY IF EXISTS "Room bills are manageable by roommates, owner, or admin" ON public.room_bills;
 
-CREATE POLICY "Room bills are readable by everyone"
+CREATE POLICY "Room bills are readable by roommates, owner, or admin"
 ON public.room_bills FOR SELECT
-USING (true);
+USING (
+  public.is_admin()
+  OR room_id IN (SELECT public.get_user_room_ids(auth.uid()))
+  OR EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.owner_id = auth.uid())
+);
 
-CREATE POLICY "Room bills are manageable by anyone"
+CREATE POLICY "Room bills are manageable by roommates, owner, or admin"
 ON public.room_bills FOR ALL
-USING (true);
+USING (
+  public.is_admin()
+  OR room_id IN (SELECT public.get_user_room_ids(auth.uid()))
+  OR EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.owner_id = auth.uid())
+)
+WITH CHECK (
+  public.is_admin()
+  OR room_id IN (SELECT public.get_user_room_ids(auth.uid()))
+  OR EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.owner_id = auth.uid())
+);
 
 -- =============================================================
 -- 11. Add Security Deposit support
@@ -292,6 +328,7 @@ alter publication supabase_realtime add table public.room_bills;
 DROP POLICY IF EXISTS "Notifications viewable and updateable by target user" ON public.notifications;
 DROP POLICY IF EXISTS "Notifications are viewable by recipient" ON public.notifications;
 DROP POLICY IF EXISTS "Notifications can be inserted by anyone authenticated" ON public.notifications;
+DROP POLICY IF EXISTS "Notifications can be inserted by recipient, admin, or service_role" ON public.notifications;
 DROP POLICY IF EXISTS "Notifications can be updated by recipient" ON public.notifications;
 DROP POLICY IF EXISTS "Notifications can be deleted by recipient" ON public.notifications;
 
@@ -299,9 +336,13 @@ CREATE POLICY "Notifications are viewable by recipient"
 ON public.notifications FOR SELECT
 USING (auth.uid() = user_id OR public.is_admin());
 
-CREATE POLICY "Notifications can be inserted by anyone authenticated"
+CREATE POLICY "Notifications can be inserted by recipient, admin, or service_role"
 ON public.notifications FOR INSERT
-WITH CHECK (auth.role() = 'authenticated');
+WITH CHECK (
+  auth.uid() = user_id
+  OR public.is_admin()
+  OR (auth.jwt() ->> 'role') = 'service_role'
+);
 
 CREATE POLICY "Notifications can be updated by recipient"
 ON public.notifications FOR UPDATE
@@ -340,14 +381,26 @@ CREATE TABLE IF NOT EXISTS public.room_expenses (
 ALTER TABLE public.room_expenses ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Room expenses are readable by everyone" ON public.room_expenses;
-CREATE POLICY "Room expenses are readable by everyone"
+DROP POLICY IF EXISTS "Room expenses are readable by roommates, owner, or admin" ON public.room_expenses;
+CREATE POLICY "Room expenses are readable by roommates, owner, or admin"
 ON public.room_expenses FOR SELECT
-USING (true);
+USING (
+  public.is_admin()
+  OR room_id IN (SELECT public.get_user_room_ids(auth.uid()))
+  OR EXISTS (SELECT 1 FROM public.rooms r WHERE r.id = room_id AND r.owner_id = auth.uid())
+);
 
 DROP POLICY IF EXISTS "Room expenses are insertable by anyone authenticated" ON public.room_expenses;
-CREATE POLICY "Room expenses are insertable by anyone authenticated"
+DROP POLICY IF EXISTS "Room expenses are insertable by roommates" ON public.room_expenses;
+CREATE POLICY "Room expenses are insertable by roommates"
 ON public.room_expenses FOR INSERT
-WITH CHECK (auth.role() = 'authenticated');
+WITH CHECK (
+  auth.uid() = paid_by
+  AND (
+    public.is_admin()
+    OR room_id IN (SELECT public.get_user_room_ids(auth.uid()))
+  )
+);
 
 -- RLS Updates for roommate_friends table to allow friend request update & delete by recipient/sender
 DROP POLICY IF EXISTS "Users can update friends" ON public.roommate_friends;
@@ -392,7 +445,7 @@ begin
   end if;
   return new;
 end;
-$$ language plpgsql security definer;
+$$ language plpgsql security definer set search_path = public, pg_temp;
 
 drop trigger if exists on_maintenance_resolved on public.maintenance;
 create trigger on_maintenance_resolved
@@ -407,7 +460,7 @@ create trigger on_maintenance_resolved
 create or replace function public.get_user_room_ids(user_id uuid)
 returns setof uuid as $$
   select room_id from public.bookings where student_id = user_id and status in ('Active', 'Confirmed');
-$$ language sql security definer;
+$$ language sql security definer set search_path = public, pg_temp;
 
 -- Drop and recreate the SELECT policy on bookings
 drop policy if exists "Bookings are viewable by student, owner, or admin" on public.bookings;
