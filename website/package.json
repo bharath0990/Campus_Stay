@@ -8,11 +8,10 @@
     "dev": "node serve.js",
     "test-e2e": "mocha test/campusstay-e2e.js --exit"
   },
-  "dependencies": {
-    "xlsx": "^0.18.5"
-  },
+  "dependencies": {},
   "devDependencies": {
     "mocha": "^8.1.3",
-    "selenium-webdriver": "^4.16.0"
+    "selenium-webdriver": "^4.16.0",
+    "xlsx": "^0.18.5"
   }
 }

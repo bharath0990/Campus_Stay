@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:provider/provider.dart';
 import 'package:campus_stay/services/app_update_service.dart';
 import 'package:campus_stay/views/app_updates_section.dart';
 
@@ -590,6 +591,94 @@ void main() {
 
       expect(find.text('No published Android releases are available yet.'), findsOneWidget);
       expect(find.text('Download Update'), findsNothing);
+    });
+
+    test('checkForUpdates returns upToDate when remote semver is lower than installed', () async {
+      final client = MockClient((request) async {
+        if (request.url.toString() == AppUpdateService.latestReleaseEndpoint) {
+          return http.Response(
+            jsonEncode(
+              _sampleReleaseJson(
+                tagName: 'v0.9.0',
+                name: 'CampusStay v0.9.0',
+                apkName: 'CampusStay-v0.9.0.apk',
+                apkUrl:
+                    'https://github.com/bharath0990/Campus_Stay/releases/download/v0.9.0/CampusStay-v0.9.0.apk',
+                checksumsUrl:
+                    'https://github.com/bharath0990/Campus_Stay/releases/download/v0.9.0/SHA256SUMS.txt',
+              ),
+            ),
+            200,
+          );
+        }
+        return http.Response('', 404);
+      });
+
+      final service = AppUpdateService(
+        httpClient: client,
+        installedAppInfoLoader: () async => const AppVersionInfo(
+          versionName: '1.0.0',
+          buildNumber: 2,
+        ),
+      );
+
+      final result = await service.checkForUpdates();
+      expect(result.status, UpdateCheckStatus.upToDate);
+      expect(result.hasUpdate, isFalse);
+    });
+
+    testWidgets('runOptionalStartupUpdateCheck opens dialog once per session and opens release URL', (tester) async {
+      Uri? openedUri;
+      final client = MockClient((request) async {
+        if (request.url.toString() == AppUpdateService.latestReleaseEndpoint) {
+          return http.Response(jsonEncode(_sampleReleaseJson()), 200);
+        }
+        return http.Response('', 404);
+      });
+
+      final service = AppUpdateService(
+        httpClient: client,
+        installedAppInfoLoader: () async => const AppVersionInfo(
+          versionName: '1.0.0',
+          buildNumber: 1,
+        ),
+        urlOpener: (uri) async {
+          openedUri = uri;
+          return true;
+        },
+      );
+
+      await tester.pumpWidget(
+        Provider<AppUpdateService>.value(
+          value: service,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  onPressed: () => runOptionalStartupUpdateCheck(context),
+                  child: const Text('Trigger Startup Check'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Trigger Startup Check'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Update Available'), findsOneWidget);
+      expect(service.hasAttemptedStartupCheck, isTrue);
+      expect(service.hasShownStartupDialog, isTrue);
+
+      await tester.tap(find.text('Download Update'));
+      await tester.pumpAndSettle();
+      expect(openedUri?.toString(), 'https://github.com/bharath0990/Campus_Stay/releases/tag/v1.1.0');
+
+      // Calling startup check again in the same session must not open a second dialog
+      await tester.tap(find.text('Trigger Startup Check'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Update Available'), findsNothing);
     });
   });
 }

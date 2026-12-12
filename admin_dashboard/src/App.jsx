@@ -9,9 +9,13 @@ import UserManagement from './views/UserManagement';
 import PaymentManagementView from './views/PaymentManagementView';
 
 // Supabase Connection initialization
+const APP_ENV = String(import.meta.env?.VITE_APP_ENV || 'production').trim().toLowerCase();
 const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL || 'https://qynghqgbitcbczvfervg.supabase.co';
 const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5bmdocWdiaXRjYmN6dmZlcnZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1ODQwMjQsImV4cCI6MjA5NjE2MDAyNH0.Bu5Zb5a9y2_mUfTB9TaPW1_fgPRce4VzLPgwWjucwJg';
-export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const IS_BLOCKED_NONPROD_TARGET = APP_ENV !== 'production' && SUPABASE_URL.toLowerCase().includes('qynghqgbitcbczvfervg');
+export const supabase = IS_BLOCKED_NONPROD_TARGET
+  ? createClient('https://blocked-nonprod-config.invalid', 'blocked-nonprod-key')
+  : createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -28,7 +32,9 @@ export default function App() {
     }
     
     // Evaluate if credentials are actual or dummy
-    if (!SUPABASE_URL.includes('mock-stay') && !SUPABASE_ANON_KEY.includes('mock')) {
+    if (IS_BLOCKED_NONPROD_TARGET) {
+      setConnectionMode('Blocked (Non-Prod Target Guard)');
+    } else if (!SUPABASE_URL.includes('mock-stay') && !SUPABASE_ANON_KEY.includes('mock')) {
       setConnectionMode('Live Supabase');
     }
   }, []);
@@ -57,6 +63,19 @@ export default function App() {
       checkAdminSession();
     }
   }, [isAuthenticated]);
+
+  if (IS_BLOCKED_NONPROD_TARGET) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '24px' }}>
+        <div className="glass" style={{ maxWidth: '520px', padding: '28px', border: '1px solid #ef4444' }}>
+          <h2 style={{ color: '#ef4444', marginBottom: '12px' }}>Blocked: Non-Production Target Guard</h2>
+          <p style={{ color: 'var(--text-muted)', lineHeight: 1.5 }}>
+            VITE_APP_ENV is set to "{APP_ENV}", which cannot connect to the production Supabase project. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY for an isolated staging/QA project.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (isVerificationFlow) {
     return <EmailVerificationCallback />;

@@ -474,14 +474,21 @@ if (simulateUpiBtn) {
 // 5. SUPABASE BACKEND INTEGRATION & WEB PORTAL IMPLEMENTATION
 // ============================================================================
 
-const SUPABASE_URL = 'https://qynghqgbitcbczvfervg.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5bmdocWdiaXRjYmN6dmZlcnZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1ODQwMjQsImV4cCI6MjA5NjE2MDAyNH0.Bu5Zb5a9y2_mUfTB9TaPW1_fgPRce4VzLPgwWjucwJg';
+const _runtimeConfig = (typeof window !== 'undefined' && window.__CAMPUSSTAY_CONFIG__) ? window.__CAMPUSSTAY_CONFIG__ : {};
+const APP_ENV = String(_runtimeConfig.APP_ENV || 'production').trim().toLowerCase();
+const SUPABASE_URL = String(_runtimeConfig.SUPABASE_URL || 'https://qynghqgbitcbczvfervg.supabase.co').trim();
+const SUPABASE_ANON_KEY = String(_runtimeConfig.SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5bmdocWdiaXRjYmN6dmZlcnZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1ODQwMjQsImV4cCI6MjA5NjE2MDAyNH0.Bu5Zb5a9y2_mUfTB9TaPW1_fgPRce4VzLPgwWjucwJg').trim();
+const IS_NON_PROD_TARGETING_PROD = APP_ENV !== 'production' && SUPABASE_URL.toLowerCase().includes('qynghqgbitcbczvfervg');
+
+if (IS_NON_PROD_TARGETING_PROD) {
+  console.error(`Blocked: APP_ENV="${APP_ENV}" cannot target production Supabase project.`);
+}
 
 // Try real Supabase first; fall back to local simulator if unavailable
 let db;
 const supabaseLib = window.supabase || (typeof supabase !== 'undefined' ? supabase : null);
 
-if (supabaseLib && SUPABASE_URL && SUPABASE_ANON_KEY) {
+if (!IS_NON_PROD_TARGETING_PROD && supabaseLib && SUPABASE_URL && SUPABASE_ANON_KEY) {
   try {
     db = supabaseLib.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {

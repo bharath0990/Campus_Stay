@@ -1,25 +1,52 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:razorpay_flutter/razorpay_flutter.dart';
 import '../services/services.dart';
 
-enum CheckoutState {
-  methods,
-  cardInput,
-  cardOtp,
-  upiApps,
-  upiPin,
-  netbanking,
-  processing,
-  success,
+enum _CheckoutStep {
+  ready,
+  creatingOrder,
+  awaitingGateway,
+  verifying,
+  succeeded,
+  failed,
 }
+
+class GatewayCheckoutOutcome {
+  final bool succeeded;
+  final String? paymentId;
+  final String? orderId;
+  final String? signature;
+  final String? errorMessage;
+
+  const GatewayCheckoutOutcome.success({
+    required this.paymentId,
+    required this.orderId,
+    required this.signature,
+  })  : succeeded = true,
+        errorMessage = null;
+
+  const GatewayCheckoutOutcome.failure(this.errorMessage)
+      : succeeded = false,
+        paymentId = null,
+        orderId = null,
+        signature = null;
+}
+
+typedef RazorpayGatewayRunner = Future<GatewayCheckoutOutcome> Function(
+  Map<String, dynamic> options,
+);
 
 class RazorpayCheckoutSheet extends StatefulWidget {
   final int amount;
   final String bookingId;
   final String studentId;
   final String? invoiceId;
+  final String? userEmail;
+  final String? userPhone;
   final PaymentService paymentService;
   final Function(String transactionId) onPaymentSuccess;
+  final RazorpayGatewayRunner? gatewayRunner;
 
   const RazorpayCheckoutSheet({
     super.key,
@@ -27,8 +54,11 @@ class RazorpayCheckoutSheet extends StatefulWidget {
     required this.bookingId,
     required this.studentId,
     this.invoiceId,
+    this.userEmail,
+    this.userPhone,
     required this.paymentService,
     required this.onPaymentSuccess,
+    this.gatewayRunner,
   });
 
   @override
@@ -36,132 +66,207 @@ class RazorpayCheckoutSheet extends StatefulWidget {
 }
 
 class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
-  CheckoutState _currentState = CheckoutState.methods;
-  // ignore: unused_field
-  String _selectedMethod = 'UPI';
-  String _selectedUpiApp = 'Google Pay';
-  // ignore: unused_field
-  String _selectedBank = 'HDFC Bank';
-  
-  // Card Inputs
-  final _cardNumberController = TextEditingController();
-  final _cardExpiryController = TextEditingController();
-  final _cardCvvController = TextEditingController();
-  final _cardNameController = TextEditingController();
+  _CheckoutStep _step = _CheckoutStep.ready;
+  String _statusMessage =
+      'Authoritative payable balance is locked server-side before opening Razorpay Checkout.';
+  int? _authoritativeAmountRupees;
+  String? _verifiedPaymentId;
 
-  // OTP Input
-  final _otpController = TextEditingController();
+  bool get _isBusy =>
+      _step == _CheckoutStep.creatingOrder ||
+      _step == _CheckoutStep.awaitingGateway ||
+      _step == _CheckoutStep.verifying;
 
-  // UPI PIN input
-  String _upiPin = '';
+  Future<GatewayCheckoutOutcome> _runNativeRazorpay(
+    Map<String, dynamic> options,
+  ) async {
+    final razorpay = Razorpay();
+    final completer = Completer<GatewayCheckoutOutcome>();
 
-  // Processing indicators
-  String _processingMessage = 'Securing connection...';
-  late String _transactionId;
-
-  @override
-  void initState() {
-    super.initState();
-    _transactionId = 'pay_${DateTime.now().millisecondsSinceEpoch}';
-  }
-
-  @override
-  void dispose() {
-    _cardNumberController.dispose();
-    _cardExpiryController.dispose();
-    _cardCvvController.dispose();
-    _cardNameController.dispose();
-    _otpController.dispose();
-    super.dispose();
-  }
-
-  void _changeState(CheckoutState newState, {int delayMs = 0, String? message}) {
-    if (message != null) {
-      setState(() {
-        _processingMessage = message;
-      });
+    void completeOnce(GatewayCheckoutOutcome outcome) {
+      if (!completer.isCompleted) {
+        completer.complete(outcome);
+      }
+      razorpay.clear();
     }
-    if (delayMs > 0) {
-      setState(() {
-        _currentState = CheckoutState.processing;
-      });
-      Timer(Duration(milliseconds: delayMs), () {
-        if (mounted) {
-          setState(() {
-            _currentState = newState;
-          });
-        }
-      });
-    } else {
-      setState(() {
-        _currentState = newState;
-      });
+
+    razorpay.on(Razorpay.EVENT_PAYMENT_SUCCESS, (PaymentSuccessResponse res) {
+      final pid = res.paymentId?.trim() ?? '';
+      final sig = res.signature?.trim() ?? '';
+      if (pid.isEmpty || sig.isEmpty) {
+        completeOnce(
+          const GatewayCheckoutOutcome.failure(
+            'Incomplete Razorpay confirmation received. Payment not verified.',
+          ),
+        );
+        return;
+      }
+      completeOnce(
+        GatewayCheckoutOutcome.success(
+          paymentId: pid,
+          orderId: res.orderId?.trim(),
+          signature: sig,
+        ),
+      );
+    });
+
+    razorpay.on(Razorpay.EVENT_PAYMENT_ERROR, (PaymentFailureResponse res) {
+      final msg = res.message?.trim();
+      completeOnce(
+        GatewayCheckoutOutcome.failure(
+          (msg != null && msg.isNotEmpty)
+              ? msg
+              : 'Payment cancelled or declined by Razorpay.',
+        ),
+      );
+    });
+
+    razorpay.on(Razorpay.EVENT_EXTERNAL_WALLET, (ExternalWalletResponse res) {
+      completeOnce(
+        GatewayCheckoutOutcome.failure(
+          'External wallet (${res.walletName ?? 'wallet'}) selected. Waiting for provider confirmation.',
+        ),
+      );
+    });
+
+    try {
+      razorpay.open(options);
+    } catch (e) {
+      completeOnce(
+        GatewayCheckoutOutcome.failure('Could not launch Razorpay SDK: $e'),
+      );
     }
+
+    return completer.future;
   }
 
-  void _processAndSavePayment(String method) async {
-    // Prevent duplicate submission
-    if (_currentState == CheckoutState.processing) return;
+  Future<void> _startSecureCheckout() async {
+    if (_isBusy) return;
 
-    _changeState(
-      CheckoutState.processing,
-      message: 'Authorizing ₹${widget.amount} via Razorpay Gateway...',
-    );
+    setState(() {
+      _step = _CheckoutStep.creatingOrder;
+      _statusMessage = 'Reserving invoice balance with CampusStay server...';
+    });
 
-    // 1. Obtain authoritative server-signed Razorpay Order with persistent reservation
+    // Authoritative payable amount is computed by the Edge Function from PostgreSQL.
     final order = await widget.paymentService.createRazorpayOrder(
       bookingId: widget.bookingId,
       invoiceId: widget.invoiceId,
-      amount: widget.amount,
     );
 
-    if (order == null || order['orderId'] == null || order['attemptId'] == null || order['reservationToken'] == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to initiate secure checkout reservation. Please retry.')),
-        );
-        Navigator.pop(context);
-      }
+    final orderId = order?['orderId']?.toString().trim() ?? '';
+    final attemptId = order?['attemptId']?.toString().trim() ?? '';
+    final reservationToken = order?['reservationToken']?.toString().trim() ?? '';
+    final resolvedInvoiceId =
+        (order?['invoiceId'] ?? widget.invoiceId ?? '').toString().trim();
+    final keyId = order?['keyId']?.toString().trim() ?? '';
+    final currency = (order?['currency']?.toString().trim().isNotEmpty == true)
+        ? order!['currency'].toString().trim()
+        : 'INR';
+    final amountPaise = order?['amountPaise'] is int
+        ? order!['amountPaise'] as int
+        : int.tryParse(order?['amountPaise']?.toString() ?? '') ?? 0;
+
+    if (order == null ||
+        orderId.isEmpty ||
+        attemptId.isEmpty ||
+        reservationToken.isEmpty ||
+        resolvedInvoiceId.isEmpty ||
+        keyId.isEmpty ||
+        amountPaise <= 0) {
+      if (!mounted) return;
+      setState(() {
+        _step = _CheckoutStep.failed;
+        _statusMessage =
+            'Unable to create a verified Razorpay order reservation. Please check your connection or retry.';
+      });
       return;
     }
 
-    final orderId = order['orderId'].toString();
-    final invoiceId = (order['invoiceId'] ?? widget.bookingId).toString();
-    final attemptId = order['attemptId'].toString();
-    final reservationToken = order['reservationToken'].toString();
+    if (!mounted) return;
+    setState(() {
+      _authoritativeAmountRupees = (amountPaise / 100).round();
+      _step = _CheckoutStep.awaitingGateway;
+      _statusMessage = 'Completing checkout via Razorpay...';
+    });
 
-    // 2. Authoritative server verification via Supabase Edge Function
-    final bool success = await widget.paymentService.verifyPaymentSignature(
+    final options = <String, dynamic>{
+      'key': keyId,
+      'order_id': orderId,
+      'amount': amountPaise,
+      'currency': currency,
+      'name': 'CampusStay',
+      'description': 'Verified Rent & Booking Payment',
+      'notes': {
+        'attempt_id': attemptId,
+        'booking_id': widget.bookingId,
+        'invoice_id': resolvedInvoiceId,
+        'student_id': widget.studentId,
+      },
+      if ((widget.userEmail ?? '').isNotEmpty || (widget.userPhone ?? '').isNotEmpty)
+        'prefill': {
+          if ((widget.userEmail ?? '').isNotEmpty) 'email': widget.userEmail,
+          if ((widget.userPhone ?? '').isNotEmpty) 'contact': widget.userPhone,
+        },
+    };
+
+    final runner = widget.gatewayRunner ?? _runNativeRazorpay;
+    final gatewayOutcome = await runner(options);
+    if (!mounted) return;
+
+    if (!gatewayOutcome.succeeded ||
+        (gatewayOutcome.paymentId ?? '').isEmpty ||
+        (gatewayOutcome.signature ?? '').isEmpty) {
+      setState(() {
+        _step = _CheckoutStep.failed;
+        _statusMessage =
+            gatewayOutcome.errorMessage ?? 'Razorpay checkout was not completed.';
+      });
+      return;
+    }
+
+    setState(() {
+      _step = _CheckoutStep.verifying;
+      _statusMessage = 'Verifying cryptographic payment signature on server...';
+    });
+
+    final verified = await widget.paymentService.verifyPaymentSignature(
       bookingId: widget.bookingId,
-      invoiceId: invoiceId,
+      invoiceId: resolvedInvoiceId,
       attemptId: attemptId,
       reservationToken: reservationToken,
-      razorpayOrderId: orderId,
-      razorpayPaymentId: _transactionId,
-      razorpaySignature: 'sig_${DateTime.now().millisecondsSinceEpoch}',
-      method: method,
+      razorpayOrderId: gatewayOutcome.orderId?.isNotEmpty == true
+          ? gatewayOutcome.orderId!
+          : orderId,
+      razorpayPaymentId: gatewayOutcome.paymentId!,
+      razorpaySignature: gatewayOutcome.signature!,
     );
 
-    if (success) {
-      _changeState(CheckoutState.success, delayMs: 1000);
-      Timer(const Duration(milliseconds: 2000), () {
-        if (mounted) {
-          Navigator.pop(context); // Close bottom sheet
-          widget.onPaymentSuccess(_transactionId);
-        }
+    if (!mounted) return;
+
+    if (!verified) {
+      setState(() {
+        _step = _CheckoutStep.failed;
+        _statusMessage =
+            'Server signature verification failed. Payment was not certified.';
       });
-    } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Payment server registration failed. Please retry.')),
-        );
-        Navigator.pop(context);
-      }
+      return;
     }
+
+    setState(() {
+      _verifiedPaymentId = gatewayOutcome.paymentId!;
+      _step = _CheckoutStep.succeeded;
+      _statusMessage = 'Payment verified and recorded.';
+    });
+
+    Navigator.pop(context);
+    widget.onPaymentSuccess(_verifiedPaymentId!);
   }
 
   @override
   Widget build(BuildContext context) {
+    final displayRupees = _authoritativeAmountRupees ?? widget.amount;
+
     return Container(
       decoration: const BoxDecoration(
         color: Color(0xFF0B1E36),
@@ -174,13 +279,95 @@ class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Razorpay Header Bar
-            _buildHeader(),
-            
-            // Content according to current checkout stage
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 300),
-              child: _buildStageContent(),
+            _buildHeader(displayRupees),
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: _step == _CheckoutStep.failed
+                          ? Colors.red.withValues(alpha: 0.16)
+                          : Colors.white.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: _step == _CheckoutStep.failed
+                            ? Colors.redAccent
+                            : Colors.white24,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_isBusy)
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        else
+                          Icon(
+                            _step == _CheckoutStep.failed
+                                ? Icons.error_outline
+                                : _step == _CheckoutStep.succeeded
+                                    ? Icons.check_circle_outline
+                                    : Icons.verified_user_outlined,
+                            color: _step == _CheckoutStep.failed
+                                ? Colors.redAccent
+                                : Colors.greenAccent,
+                            size: 20,
+                          ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            _statusMessage,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 48,
+                    child: ElevatedButton.icon(
+                      onPressed: _isBusy ? null : _startSecureCheckout,
+                      icon: const Icon(Icons.lock_outline),
+                      label: Text(
+                        _step == _CheckoutStep.failed
+                            ? 'Retry Razorpay Checkout'
+                            : 'Pay ₹$displayRupees via Razorpay',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF1976D2),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: _isBusy ? null : () => Navigator.pop(context),
+                    child: const Text(
+                      'Cancel',
+                      style: TextStyle(color: Colors.white70),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -188,7 +375,7 @@ class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader(int displayRupees) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: const BoxDecoration(
@@ -201,23 +388,27 @@ class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.all(4),
+                padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: Colors.blue.shade800,
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: const Icon(Icons.bolt, color: Colors.white, size: 20),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 10),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Razorpay Secure',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                    'Razorpay Checkout',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
                   ),
                   Text(
-                    'CampusStay Housing Solutions',
+                    'CampusStay Verified Payment',
                     style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
                   ),
                 ],
@@ -228,16 +419,24 @@ class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '₹${widget.amount}',
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16),
+                '₹$displayRupees',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
               ),
               Row(
                 children: [
                   Icon(Icons.shield, size: 10, color: Colors.greenAccent.shade400),
                   const SizedBox(width: 2),
                   Text(
-                    '100% SECURE',
-                    style: TextStyle(color: Colors.greenAccent.shade400, fontSize: 8, fontWeight: FontWeight.bold),
+                    'SERVER VERIFIED',
+                    style: TextStyle(
+                      color: Colors.greenAccent.shade400,
+                      fontSize: 8,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ],
               ),
@@ -245,587 +444,6 @@ class _RazorpayCheckoutSheetState extends State<RazorpayCheckoutSheet> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildStageContent() {
-    switch (_currentState) {
-      case CheckoutState.methods:
-        return _buildMethodsView();
-      case CheckoutState.cardInput:
-        return _buildCardInputView();
-      case CheckoutState.cardOtp:
-        return _buildCardOtpView();
-      case CheckoutState.upiApps:
-        return _buildUpiAppsView();
-      case CheckoutState.upiPin:
-        return _buildUpiPinView();
-      case CheckoutState.netbanking:
-        return _buildNetbankingView();
-      case CheckoutState.processing:
-        return _buildProcessingView();
-      case CheckoutState.success:
-        return _buildSuccessView();
-    }
-  }
-
-  Widget _buildMethodsView() {
-    return Column(
-      key: const ValueKey('methods'),
-      children: [
-        const Padding(
-          padding: EdgeInsets.only(top: 20, left: 20, right: 20),
-          child: Row(
-            children: [
-              Text(
-                'PREFERRED PAYMENT OPTIONS',
-                style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1.0),
-              ),
-            ],
-          ),
-        ),
-        _buildMethodItem(
-          icon: Icons.qr_code_scanner_rounded,
-          title: 'UPI (GPay, PhonePe, Paytm)',
-          subtitle: 'Pay instantly using mobile apps',
-          onTap: () {
-            _selectedMethod = 'UPI';
-            _changeState(CheckoutState.upiApps);
-          },
-        ),
-        _buildMethodItem(
-          icon: Icons.credit_card_rounded,
-          title: 'Credit / Debit Card',
-          subtitle: 'Visa, MasterCard, RuPay, Maestro',
-          onTap: () {
-            _selectedMethod = 'Card';
-            _changeState(CheckoutState.cardInput);
-          },
-        ),
-        _buildMethodItem(
-          icon: Icons.account_balance_rounded,
-          title: 'Netbanking',
-          subtitle: 'All major Indian banks supported',
-          onTap: () {
-            _selectedMethod = 'NetBanking';
-            _changeState(CheckoutState.netbanking);
-          },
-        ),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(Icons.lock_outline, size: 12, color: Colors.grey),
-              SizedBox(width: 4),
-              Text(
-                'Secured by 256-bit SSL encryption',
-                style: TextStyle(color: Colors.grey, fontSize: 11),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildMethodItem({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: Color(0xFF152E52))),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: Colors.blue.shade400, size: 24),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(color: Colors.grey.shade400, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            const Icon(Icons.chevron_right, color: Colors.grey, size: 18),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildCardInputView() {
-    return Padding(
-      key: const ValueKey('cardInput'),
-      padding: const EdgeInsets.all(20.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => _changeState(CheckoutState.methods),
-              ),
-              const Text(
-                'ENTER CARD DETAILS',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          _buildTextField(
-            controller: _cardNumberController,
-            label: 'Card Number',
-            hint: '4321 8765 9000 1234',
-            keyboard: TextInputType.number,
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _buildTextField(
-                  controller: _cardExpiryController,
-                  label: 'Expiry',
-                  hint: 'MM/YY',
-                  keyboard: TextInputType.number,
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: _buildTextField(
-                  controller: _cardCvvController,
-                  label: 'CVV',
-                  hint: '123',
-                  keyboard: TextInputType.number,
-                  obscure: true,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          _buildTextField(
-            controller: _cardNameController,
-            label: 'Cardholder Name',
-            hint: 'Rohan Sharma',
-            keyboard: TextInputType.name,
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton(
-              onPressed: () {
-                if (_cardNumberController.text.isEmpty || _cardCvvController.text.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Please fill out card details.')),
-                  );
-                  return;
-                }
-                _changeState(CheckoutState.cardOtp, delayMs: 1200, message: 'Initiating bank secure checkout...');
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blue.shade700,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: Text(
-                'Pay ₹${widget.amount}',
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildCardOtpView() {
-    return Padding(
-      key: const ValueKey('cardOtp'),
-      padding: const EdgeInsets.all(20.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'BANK OTP VERIFICATION',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Enter the 6-digit OTP sent to your registered phone number (xxxxxx-4930) to complete this transaction.',
-            style: TextStyle(color: Colors.grey, fontSize: 12),
-          ),
-          const SizedBox(height: 20),
-          _buildTextField(
-            controller: _otpController,
-            label: 'OTP Code',
-            hint: '123456',
-            keyboard: TextInputType.number,
-            obscure: false,
-          ),
-          const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: ElevatedButton(
-              onPressed: () {
-                if (_otpController.text.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Please type the OTP to confirm.')),
-                  );
-                  return;
-                }
-                _processAndSavePayment('Card');
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green.shade700,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              child: const Text(
-                'Verify & Secure Rent Payment',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUpiAppsView() {
-    final upiApps = [
-      {'name': 'Google Pay', 'icon': Icons.account_balance_wallet},
-      {'name': 'PhonePe', 'icon': Icons.payment},
-      {'name': 'Paytm UPI', 'icon': Icons.qr_code},
-      {'name': 'BHIM UPI', 'icon': Icons.mobile_friendly},
-    ];
-
-    return Padding(
-      key: const ValueKey('upiApps'),
-      padding: const EdgeInsets.all(20.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => _changeState(CheckoutState.methods),
-              ),
-              const Text(
-                'SELECT UPI APPLICATION',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-              childAspectRatio: 2.2,
-            ),
-            itemCount: upiApps.length,
-            itemBuilder: (context, idx) {
-              final app = upiApps[idx];
-              return InkWell(
-                onTap: () {
-                  _selectedUpiApp = app['name'] as String;
-                  _changeState(
-                    CheckoutState.upiPin,
-                    delayMs: 1500,
-                    message: 'Opening $_selectedUpiApp App...',
-                  );
-                },
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF152E52),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.blue.withValues(alpha: 0.2)),
-                  ),
-                  padding: const EdgeInsets.all(8),
-                  child: Row(
-                    children: [
-                      Icon(app['icon'] as IconData, color: Colors.blue.shade400, size: 24),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          app['name'] as String,
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildUpiPinView() {
-    return Container(
-      key: const ValueKey('upiPin'),
-      color: Colors.black,
-      padding: const EdgeInsets.all(24.0),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'CampusStay Rent Portal via $_selectedUpiApp',
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-              const Icon(Icons.security, color: Colors.white70, size: 16),
-            ],
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'ENTER 4-DIGIT UPI PIN',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15, letterSpacing: 1.0),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(4, (index) {
-              final filled = index < _upiPin.length;
-              return Container(
-                margin: const EdgeInsets.symmetric(horizontal: 12),
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: filled ? Colors.white : Colors.transparent,
-                  border: Border.all(color: Colors.white30, width: 2),
-                ),
-              );
-            }),
-          ),
-          const SizedBox(height: 24),
-          // PIN keyboard
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              childAspectRatio: 1.8,
-            ),
-            itemCount: 12,
-            itemBuilder: (context, idx) {
-              if (idx == 9) {
-                return IconButton(
-                  icon: const Icon(Icons.backspace, color: Colors.white),
-                  onPressed: () {
-                    if (_upiPin.isNotEmpty) {
-                      setState(() {
-                        _upiPin = _upiPin.substring(0, _upiPin.length - 1);
-                      });
-                    }
-                  },
-                );
-              }
-              if (idx == 11) {
-                return IconButton(
-                  icon: const Icon(Icons.check_circle, color: Colors.greenAccent, size: 36),
-                  onPressed: () {
-                    if (_upiPin.length < 4) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('UPI PIN must be 4 digits.')),
-                      );
-                      return;
-                    }
-                    _processAndSavePayment('UPI');
-                  },
-                );
-              }
-              final digit = idx == 10 ? 0 : idx + 1;
-              return InkWell(
-                onTap: () {
-                  if (_upiPin.length < 4) {
-                    setState(() {
-                      _upiPin += digit.toString();
-                    });
-                  }
-                },
-                child: Center(
-                  child: Text(
-                    digit.toString(),
-                    style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildNetbankingView() {
-    final banks = ['SBI Bank', 'HDFC Bank', 'ICICI Bank', 'Axis Bank', 'Kotak Bank'];
-    return Padding(
-      key: const ValueKey('netbanking'),
-      padding: const EdgeInsets.all(20.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => _changeState(CheckoutState.methods),
-              ),
-              const Text(
-                'NETBANKING PORTAL',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: banks.length,
-            itemBuilder: (context, idx) {
-              final bank = banks[idx];
-              return InkWell(
-                onTap: () {
-                  _selectedBank = bank;
-                  _processAndSavePayment('NetBanking');
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
-                  decoration: const BoxDecoration(
-                    border: Border(bottom: BorderSide(color: Color(0xFF152E52))),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.account_balance, color: Colors.amber, size: 20),
-                      const SizedBox(width: 14),
-                      Text(
-                        bank,
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
-                      ),
-                      const Spacer(),
-                      const Icon(Icons.chevron_right, color: Colors.grey, size: 14),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProcessingView() {
-    return Padding(
-      key: const ValueKey('processing'),
-      padding: const EdgeInsets.symmetric(vertical: 40.0, horizontal: 20),
-      child: Center(
-        child: Column(
-          children: [
-            const CircularProgressIndicator(color: Colors.blue),
-            const SizedBox(height: 20),
-            Text(
-              _processingMessage,
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSuccessView() {
-    return Padding(
-      key: const ValueKey('success'),
-      padding: const EdgeInsets.symmetric(vertical: 40.0, horizontal: 20),
-      child: Center(
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: const BoxDecoration(
-                color: Colors.green,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(Icons.check, color: Colors.white, size: 40),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'PAYMENT SUCCESSFUL!',
-              style: TextStyle(color: Colors.greenAccent, fontWeight: FontWeight.bold, fontSize: 16),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Transaction ID: $_transactionId',
-              style: TextStyle(color: Colors.grey.shade400, fontSize: 11),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTextField({
-    required TextEditingController controller,
-    required String label,
-    required String hint,
-    required TextInputType keyboard,
-    bool obscure = false,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label.toUpperCase(),
-          style: const TextStyle(color: Colors.grey, fontSize: 10, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: controller,
-          keyboardType: keyboard,
-          obscureText: obscure,
-          style: const TextStyle(color: Colors.white, fontSize: 14),
-          decoration: InputDecoration(
-            hintText: hint,
-            hintStyle: const TextStyle(color: Colors.white30, fontSize: 14),
-            fillColor: const Color(0xFF152E52),
-            filled: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(6),
-              borderSide: BorderSide.none,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

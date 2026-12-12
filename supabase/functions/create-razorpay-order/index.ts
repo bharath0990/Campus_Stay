@@ -67,6 +67,12 @@ serve(async (req) => {
           .single()
 
         if (bkg) {
+          if (bkg.student_id !== user.id) {
+            return new Response(
+              JSON.stringify({ error: 'Forbidden: Only the booking student can create a payment order' }),
+              { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            )
+          }
           const now = new Date()
           const billingMonth = now.toLocaleString('en-US', { month: 'long', year: 'numeric' })
           const invoiceNum = `INV-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-${bookingId.substring(0, 5).toUpperCase()}`
@@ -143,8 +149,8 @@ serve(async (req) => {
 
     // 2. Reserve balance in checkout attempts
     const { data: reservation, error: resError } = await serviceClient.rpc('create_payment_checkout_reservation', {
-      p_booking_id: bookingId,
-      p_invoice_id: invoiceId,
+      p_booking_id: effectiveBookingId,
+      p_invoice_id: targetInvoiceId,
       p_student_id: user.id,
       p_amount_paise: payablePaise,
       p_ttl_seconds: 900

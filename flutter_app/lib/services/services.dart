@@ -1906,7 +1906,11 @@ class AadhaarVerificationService {
 /// Provides automated rent collection via UPI/NACH mandates.
 /// In production, integrate with Razorpay Subscriptions or Cashfree Auto-Collect.
 class BankPaymentService {
-  final SupabaseClient _client = Supabase.instance.client;
+  final SupabaseClient? _injectedClient;
+
+  BankPaymentService({SupabaseClient? client}) : _injectedClient = client;
+
+  SupabaseClient get _client => _injectedClient ?? Supabase.instance.client;
 
   /// Set up an auto-debit mandate for recurring rent collection
   Future<Map<String, dynamic>> setupAutoDebit({
@@ -1973,15 +1977,7 @@ class BankPaymentService {
       return List<Map<String, dynamic>>.from(payments);
     } catch (e) {
       debugPrint('Failed to fetch payment history: $e');
-      // Return mock payment history
-      return List.generate(5, (i) => {
-        'id': 'PAY_${1000 + i}',
-        'amount': 8500 + (i * 500),
-        'method': i % 2 == 0 ? 'UPI' : 'NACH',
-        'status': i == 3 ? 'Failed' : 'Successful',
-        'razorpay_id': 'pay_mock_${DateTime.now().millisecondsSinceEpoch}_$i',
-        'created_at': DateTime.now().subtract(Duration(days: 30 * i)).toIso8601String(),
-      });
+      return [];
     }
   }
 

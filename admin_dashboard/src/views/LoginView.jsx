@@ -7,6 +7,8 @@ export default function LoginView({ onLoginSuccess }) {
   const [name, setName] = useState('');
   const [twoFACode, setTwoFACode] = useState('');
   const [totpFactorId, setTotpFactorId] = useState(null);
+  const [enrollQrCode, setEnrollQrCode] = useState('');
+  const [enrollSecret, setEnrollSecret] = useState('');
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
   const [step, setStep] = useState(1); // 1: Email/Password, 2: 2FA Verification
@@ -103,22 +105,40 @@ export default function LoginView({ onLoginSuccess }) {
           return;
         }
 
-        // Check if MFA TOTP is enrolled for this user
-        try {
-          const { data: factors } = await supabase.auth.mfa.listFactors();
-          const verifiedTotp = factors?.totp?.find(f => f.status === 'verified');
-          if (verifiedTotp) {
-            setTotpFactorId(verifiedTotp.id);
-            setStep(2);
-            setLoading(false);
-            return;
-          }
-        } catch (mfaErr) {
-          console.warn("MFA factor inspection notice:", mfaErr);
+        // Enforce AAL2 TOTP MFA for every admin session (challenge existing factor or enroll TOTP)
+        const { data: factors, error: factorsError } = await supabase.auth.mfa.listFactors();
+        if (factorsError) throw factorsError;
+
+        const verifiedTotp = factors?.totp?.find(f => f.status === 'verified');
+        if (verifiedTotp) {
+          setEnrollQrCode('');
+          setEnrollSecret('');
+          setTotpFactorId(verifiedTotp.id);
+          setStep(2);
+          setLoading(false);
+          return;
         }
 
-        // If no MFA enrolled, authenticated admin session is ready
-        onLoginSuccess();
+        // Clean up stale unverified TOTP factors before enrolling a fresh factor
+        const unverifiedFactors = (factors?.totp || []).filter(f => f.status !== 'verified');
+        for (const stale of unverifiedFactors) {
+          await supabase.auth.mfa.unenroll({ factorId: stale.id });
+        }
+
+        const { data: enrollData, error: enrollError } = await supabase.auth.mfa.enroll({
+          factorType: 'totp',
+          friendlyName: 'CampusStay Admin',
+        });
+        if (enrollError || !enrollData?.id) {
+          throw enrollError || new Error('Failed to initialize mandatory TOTP MFA enrollment.');
+        }
+
+        setTotpFactorId(enrollData.id);
+        setEnrollQrCode(enrollData.totp?.qr_code || '');
+        setEnrollSecret(enrollData.totp?.secret || '');
+        setStep(2);
+        setLoading(false);
+        return;
       } catch (err) {
         setError(err.message || 'Authentication error.');
       } finally {
@@ -137,19 +157,22 @@ export default function LoginView({ onLoginSuccess }) {
     setError('');
 
     try {
-      if (totpFactorId) {
-        const { data: challengeData, error: challengeError } = await supabase.auth.mfa.challenge({
-          factorId: totpFactorId,
-        });
-        if (challengeError) throw challengeError;
-
-        const { error: verifyError } = await supabase.auth.mfa.verify({
-          factorId: totpFactorId,
-          challengeId: challengeData.id,
-          code: twoFACode,
-        });
-        if (verifyError) throw verifyError;
+      if (!totpFactorId) {
+        throw new Error('Mandatory TOTP MFA factor is missing. Please restart login.');
       }
+
+      const { data: challengeData, error: challengeError } = await supabase.auth.mfa.challenge({
+        factorId: totpFactorId,
+      });
+      if (challengeError) throw challengeError;
+
+      const { error: verifyError } = await supabase.auth.mfa.verify({
+        factorId: totpFactorId,
+        challengeId: challengeData.id,
+        code: twoFACode,
+      });
+      if (verifyError) throw verifyError;
+
       onLoginSuccess();
     } catch (err) {
       setError(err.message || 'Failed to verify 2FA token. Please check code and try again.');
@@ -296,12 +319,29 @@ export default function LoginView({ onLoginSuccess }) {
           <form onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ textAlign: 'center' }}>
               <p style={{ fontSize: '14px', color: 'var(--text-primary)', marginBottom: '8px' }}>
-                Password accepted. Enter your 6-digit Authenticator verification token.
+                {enrollQrCode
+                  ? 'Mandatory 2FA Setup: Scan this QR code in your Authenticator app, then enter the 6-digit verification code.'
+                  : 'Password accepted. Enter your 6-digit Authenticator verification token.'}
               </p>
               <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                 Checking credential: <strong>{email}</strong>
               </span>
             </div>
+
+            {enrollQrCode && (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', padding: '12px', borderRadius: 'var(--radius-md)', background: 'rgba(255,255,255,0.06)' }}>
+                <img
+                  src={enrollQrCode}
+                  alt="TOTP Enrollment QR Code"
+                  style={{ width: '160px', height: '160px', background: '#fff', padding: '8px', borderRadius: '8px' }}
+                />
+                {enrollSecret && (
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                    Manual setup key: <code style={{ color: 'var(--text-primary)' }}>{enrollSecret}</code>
+                  </span>
+                )}
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <label htmlFor="2fa-input" style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: '600', textAlign: 'center' }}>Authenticator MFA Code</label>

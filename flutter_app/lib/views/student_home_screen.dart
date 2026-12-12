@@ -53,7 +53,6 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
   String _dietary = 'any';
   String _socialStatus = 'medium';
   bool _profileSaving = false;
-  bool _processingPayment = false;
   String _profilePic = '';
 
   final List<String> _predefinedAvatars = const [
@@ -1049,41 +1048,35 @@ class _StudentHomeScreenState extends State<StudentHomeScreen> {
                         width: double.infinity,
                         height: 48,
                         child: ElevatedButton(
-                          onPressed: _processingPayment ? null : () async {
-                            setState(() {
-                              _processingPayment = true;
-                            });
-                            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Initializing Secure Razorpay Gateway...')));
-                            final success = await payment.triggerRazorpayPayment(activeBooking.id, activeBooking.rent, widget.user.uid);
-                            setState(() {
-                              _processingPayment = false;
-                            });
-                            if (success) {
-                              if (context.mounted) {
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => PaymentSuccessScreen(
-                                      bookingId: activeBooking.id,
-                                      amount: activeBooking.rent,
-                                      transactionId: 'pay_${DateTime.now().millisecondsSinceEpoch}',
+                          onPressed: () {
+                            showModalBottomSheet(
+                              context: context,
+                              isScrollControlled: true,
+                              backgroundColor: Colors.transparent,
+                              builder: (_) => RazorpayCheckoutSheet(
+                                amount: activeBooking.rent,
+                                bookingId: activeBooking.id,
+                                studentId: _currentUser.uid,
+                                userEmail: _currentUser.email,
+                                userPhone: _currentUser.phone,
+                                paymentService: payment,
+                                onPaymentSuccess: (txId) {
+                                  if (!context.mounted) return;
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => PaymentSuccessScreen(
+                                        bookingId: activeBooking.id,
+                                        amount: activeBooking.rent,
+                                        transactionId: txId,
+                                      ),
                                     ),
-                                  ),
-                                );
-                              }
-                            } else {
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment failed or cancelled.')),);
-                              }
-                            }
+                                  );
+                                },
+                              ),
+                            );
                           },
-                          child: _processingPayment 
-                              ? const SizedBox(
-                                  width: 18, 
-                                  height: 18, 
-                                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2)
-                                )
-                              : const Text('Pay Booking Deposit (Razorpay)', style: TextStyle(fontWeight: FontWeight.bold)),
+                          child: const Text('Pay Booking Deposit (Razorpay)', style: TextStyle(fontWeight: FontWeight.bold)),
                         ),
                       ),
                     ],

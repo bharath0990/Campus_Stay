@@ -5,18 +5,55 @@ import 'services/app_update_service.dart';
 import 'services/services.dart';
 import 'views/splash_screen.dart';
 
+const String _kAppEnv = String.fromEnvironment('APP_ENV', defaultValue: 'production');
+const String _kSupabaseUrl = String.fromEnvironment(
+  'SUPABASE_URL',
+  defaultValue: 'https://qynghqgbitcbczvfervg.supabase.co',
+);
+const String _kSupabaseAnonKey = String.fromEnvironment(
+  'SUPABASE_ANON_KEY',
+  defaultValue:
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5bmdocWdiaXRjYmN6dmZlcnZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1ODQwMjQsImV4cCI6MjA5NjE2MDAyNH0.Bu5Zb5a9y2_mUfTB9TaPW1_fgPRce4VzLPgwWjucwJg',
+);
+
+bool shouldAllowSupabaseInit({
+  required String appEnv,
+  required String supabaseUrl,
+  required String anonKey,
+}) {
+  if (supabaseUrl.trim().isEmpty || anonKey.trim().isEmpty) {
+    return false;
+  }
+  final normalizedEnv = appEnv.trim().toLowerCase();
+  if (normalizedEnv != 'production' &&
+      supabaseUrl.toLowerCase().contains('qynghqgbitcbczvfervg')) {
+    // Fail closed if non-production build targets the production Supabase project.
+    return false;
+  }
+  return true;
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+
   bool supabaseRunning = true;
-  try {
-    await Supabase.initialize(
-      url: 'https://qynghqgbitcbczvfervg.supabase.co',
-      publishableKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5bmdocWdiaXRjYmN6dmZlcnZnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA1ODQwMjQsImV4cCI6MjA5NjE2MDAyNH0.Bu5Zb5a9y2_mUfTB9TaPW1_fgPRce4VzLPgwWjucwJg',
-    );
-  } catch (e) {
+  if (!shouldAllowSupabaseInit(
+    appEnv: _kAppEnv,
+    supabaseUrl: _kSupabaseUrl,
+    anonKey: _kSupabaseAnonKey,
+  )) {
     supabaseRunning = false;
-    debugPrint("Supabase Client initialization error. Developing in Mock Repositories.");
+    debugPrint('Blocked non-production APP_ENV=$_kAppEnv from initializing production Supabase.');
+  } else {
+    try {
+      await Supabase.initialize(
+        url: _kSupabaseUrl,
+        publishableKey: _kSupabaseAnonKey,
+      );
+    } catch (e) {
+      supabaseRunning = false;
+      debugPrint('Supabase Client initialization error. Developing in Mock Repositories.');
+    }
   }
 
   runApp(CampusStayApp(supabaseRunning: supabaseRunning));
@@ -64,7 +101,7 @@ class CampusStayApp extends StatelessWidget {
         Provider<bool>.value(value: supabaseRunning),
       ],
       child: MaterialApp(
-        title: 'RoomMate',
+        title: 'CampusStay',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           useMaterial3: true,
