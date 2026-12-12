@@ -114,10 +114,11 @@ jobs:
         node -c website/app.js
         node -c website/test/compileMasterReport.js
         node website/test/security_path_traversal.test.js
-        node test_phase1_verification.js
-        node test_phase2_fintech_verification.js
-        node test_phase3_full_application_verification.js
-        node test_phase4_system_integration.js
+        node tests/test_phase1_verification.js
+        node tests/test_phase2_fintech_verification.js
+        node tests/test_phase3_full_application_verification.js
+        node tests/test_phase4_system_integration.js
+        node tests/test_phase4_2_safety_verification.js
 
   vulnerability:
     name: Vulnerability Tests

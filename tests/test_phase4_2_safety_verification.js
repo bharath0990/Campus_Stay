@@ -30,13 +30,13 @@ console.log('='.repeat(80));
 console.log(' CAMPUSSTAY PHASE 4.2 SAFETY VERIFICATION & DEPLOYMENT AUDIT SUITE');
 console.log('='.repeat(80));
 
-const ROOT_DIR = __dirname;
+const ROOT_DIR = path.resolve(__dirname, '..');
 const BASELINE_SQL = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000000_initial_schema_baseline.sql');
 const MIGRATION_P1 = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000001_phase1_critical_security_remediation.sql');
 const MIGRATION_P2 = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000002_phase2_complete_fintech_architecture.sql');
 const MIGRATION_P3 = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000003_phase3_cross_platform_complete_features.sql');
 const MATCH_ROOMMATES_TS = path.join(ROOT_DIR, 'supabase', 'functions', 'match-roommates', 'index.ts');
-const CHECKLIST_MD = path.join(ROOT_DIR, 'PHASE_4_STAGING_DEPLOYMENT_CHECKLIST.md');
+const CHECKLIST_MD = path.join(ROOT_DIR, 'docs', 'reports', 'PHASE_4_STAGING_DEPLOYMENT_CHECKLIST.md');
 
 const baselineContent = fs.readFileSync(BASELINE_SQL, 'utf8');
 const p1Content = fs.readFileSync(MIGRATION_P1, 'utf8');
@@ -64,7 +64,7 @@ assert(
 );
 
 // 1.3 Verify that schema_migrations tracking table is documented for manual SQL execution
-const guidePath = path.join(ROOT_DIR, 'PHASE_4_1_DATABASE_MIGRATION_DEPLOYMENT_GUIDE.md');
+const guidePath = path.join(ROOT_DIR, 'docs', 'reports', 'PHASE_4_1_DATABASE_MIGRATION_DEPLOYMENT_GUIDE.md');
 const guideContent = fs.readFileSync(guidePath, 'utf8');
 assert(
   guideContent.includes('supabase_migrations.schema_migrations'),
@@ -270,13 +270,13 @@ assert(
 // ----------------------------------------------------------------------------
 console.log('\n--- SUITE 6: Migration Bug Fixes & Recovered SQL Integrity ---');
 
-const hardenedFinancialPath = path.join(ROOT_DIR, 'supabase_final_hardened_financial_migration.sql');
+const hardenedFinancialPath = path.join(ROOT_DIR, 'supabase', 'sql', 'legacy', 'supabase_final_hardened_financial_migration.sql');
 const hardenedFinancialSql = fs.readFileSync(hardenedFinancialPath, 'utf8');
 
-const roomExitPath = path.join(ROOT_DIR, 'room_exit_migration.sql');
+const roomExitPath = path.join(ROOT_DIR, 'supabase', 'sql', 'legacy', 'room_exit_migration.sql');
 const roomExitSql = fs.readFileSync(roomExitPath, 'utf8');
 
-const recoveredRoomVerifPath = path.join(ROOT_DIR, 'room_verification_and_security_policy_updates.sql');
+const recoveredRoomVerifPath = path.join(ROOT_DIR, 'supabase', 'sql', 'legacy', 'room_verification_and_security_policy_updates.sql');
 const recoveredRoomVerifSql = fs.readFileSync(recoveredRoomVerifPath, 'utf8');
 
 // 6.1 Verify financial migration adds priority column idempotently

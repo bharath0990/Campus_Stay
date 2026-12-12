@@ -37,17 +37,18 @@ console.log(' CAMPUSSTAY PHASE 1 REMEDIATION & CORRECTION VERIFICATION SUITE');
 console.log('='.repeat(80));
 
 // --- Source File Loads ---
-const serveContent = fs.readFileSync(path.join(__dirname, 'website', 'serve.js'), 'utf8');
-const websiteAppContent = fs.readFileSync(path.join(__dirname, 'website', 'app.js'), 'utf8');
-const flutterServicesContent = fs.readFileSync(path.join(__dirname, 'flutter_app', 'lib', 'services', 'services.dart'), 'utf8');
-const ownerDashboardContent = fs.readFileSync(path.join(__dirname, 'flutter_app', 'lib', 'views', 'owner_dashboard_screen.dart'), 'utf8');
-const chatRoomContent = fs.readFileSync(path.join(__dirname, 'flutter_app', 'lib', 'views', 'chat_room_screen.dart'), 'utf8');
-const roomExpensesContent = fs.readFileSync(path.join(__dirname, 'flutter_app', 'lib', 'views', 'room_expenses_screen.dart'), 'utf8');
-const leaseScreenContent = fs.readFileSync(path.join(__dirname, 'flutter_app', 'lib', 'views', 'lease_agreement_screen.dart'), 'utf8');
-const migrationSql = fs.readFileSync(path.join(__dirname, 'supabase', 'migrations', '20261103000001_phase1_critical_security_remediation.sql'), 'utf8');
-const compilerContent = fs.readFileSync(path.join(__dirname, 'website', 'test', 'compileMasterReport.js'), 'utf8');
-const e2eWorkflowContent = fs.readFileSync(path.join(__dirname, '.github', 'workflows', 'e2e.yml'), 'utf8');
-const migrateScriptPath = path.join(__dirname, 'scripts', 'migrate_legacy_storage_documents.js');
+const ROOT_DIR = path.resolve(__dirname, '..');
+const serveContent = fs.readFileSync(path.join(ROOT_DIR, 'website', 'serve.js'), 'utf8');
+const websiteAppContent = fs.readFileSync(path.join(ROOT_DIR, 'website', 'app.js'), 'utf8');
+const flutterServicesContent = fs.readFileSync(path.join(ROOT_DIR, 'flutter_app', 'lib', 'services', 'services.dart'), 'utf8');
+const ownerDashboardContent = fs.readFileSync(path.join(ROOT_DIR, 'flutter_app', 'lib', 'views', 'owner_dashboard_screen.dart'), 'utf8');
+const chatRoomContent = fs.readFileSync(path.join(ROOT_DIR, 'flutter_app', 'lib', 'views', 'chat_room_screen.dart'), 'utf8');
+const roomExpensesContent = fs.readFileSync(path.join(ROOT_DIR, 'flutter_app', 'lib', 'views', 'room_expenses_screen.dart'), 'utf8');
+const leaseScreenContent = fs.readFileSync(path.join(ROOT_DIR, 'flutter_app', 'lib', 'views', 'lease_agreement_screen.dart'), 'utf8');
+const migrationSql = fs.readFileSync(path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000001_phase1_critical_security_remediation.sql'), 'utf8');
+const compilerContent = fs.readFileSync(path.join(ROOT_DIR, 'website', 'test', 'compileMasterReport.js'), 'utf8');
+const e2eWorkflowContent = fs.readFileSync(path.join(ROOT_DIR, '.github', 'workflows', 'e2e.yml'), 'utf8');
+const migrateScriptPath = path.join(ROOT_DIR, 'scripts', 'migrate_legacy_storage_documents.js');
 
 // ============================================================================
 // 1. Finding V-01 & V-02: Path Traversal & TOCTOU Mitigation in website/serve.js
@@ -99,7 +100,7 @@ runTest('V-03: check_booking_activation_invariant permits Confirmed, Cancelled, 
 // 3. Finding V-04: Storage Folder Isolation for Room Images & Chat
 // ============================================================================
 runTest('V-04: flutter_app owner_dashboard_screen prefixes room uploads with rooms/${uid}/', () => {
-  assert(ownerDashboardContent.includes("rooms/${widget.currentUser.uid}/"), 'owner_dashboard_screen.dart does not prefix room upload with rooms/${uid}/');
+  assert(ownerDashboardContent.includes("rooms/${widget.userId}/"), 'owner_dashboard_screen.dart does not prefix room upload with rooms/${uid}/');
 });
 
 runTest('V-04: flutter_app chat_room_screen prefixes uploads with chat/${uid}/', () => {

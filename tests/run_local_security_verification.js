@@ -125,7 +125,7 @@ function testIdempotencyConflict() {
 // TEST 5: SQL Migration Completeness & Syntax Verification
 // -----------------------------------------------------------------------------
 function testMigrationFileCompleteness() {
-  const migrationPath = path.join(__dirname, 'supabase_final_hardened_financial_migration.sql');
+  const migrationPath = path.join(__dirname, '..', 'supabase', 'sql', 'legacy', 'supabase_final_hardened_financial_migration.sql');
   assert(fs.existsSync(migrationPath), "Test 5A: supabase_final_hardened_financial_migration.sql exists");
 
   const sql = fs.readFileSync(migrationPath, 'utf8');

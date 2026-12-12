@@ -35,40 +35,41 @@ console.log(' CAMPUSSTAY PHASE 2 FINTECH VERIFICATION & TEST SUITE');
 console.log('='.repeat(80));
 
 // Load source artifacts
+const ROOT_DIR = path.resolve(__dirname, '..');
 const migrationPhase2Sql = fs.readFileSync(
-  path.join(__dirname, 'supabase', 'migrations', '20261103000002_phase2_complete_fintech_architecture.sql'),
+  path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000002_phase2_complete_fintech_architecture.sql'),
   'utf8'
 );
 const createOrderCode = fs.readFileSync(
-  path.join(__dirname, 'supabase', 'functions', 'create-razorpay-order', 'index.ts'),
+  path.join(ROOT_DIR, 'supabase', 'functions', 'create-razorpay-order', 'index.ts'),
   'utf8'
 );
 const verifyPaymentCode = fs.readFileSync(
-  path.join(__dirname, 'supabase', 'functions', 'verify-razorpay-payment', 'index.ts'),
+  path.join(ROOT_DIR, 'supabase', 'functions', 'verify-razorpay-payment', 'index.ts'),
   'utf8'
 );
 const webhookCode = fs.readFileSync(
-  path.join(__dirname, 'supabase', 'functions', 'payment-webhook-receiver', 'index.ts'),
+  path.join(ROOT_DIR, 'supabase', 'functions', 'payment-webhook-receiver', 'index.ts'),
   'utf8'
 );
 const refundCode = fs.readFileSync(
-  path.join(__dirname, 'supabase', 'functions', 'process-refund', 'index.ts'),
+  path.join(ROOT_DIR, 'supabase', 'functions', 'process-refund', 'index.ts'),
   'utf8'
 );
 const bankOnboardingCode = fs.readFileSync(
-  path.join(__dirname, 'supabase', 'functions', 'owner-bank-onboarding', 'index.ts'),
+  path.join(ROOT_DIR, 'supabase', 'functions', 'owner-bank-onboarding', 'index.ts'),
   'utf8'
 );
 const flutterServicesCode = fs.readFileSync(
-  path.join(__dirname, 'flutter_app', 'lib', 'services', 'services.dart'),
+  path.join(ROOT_DIR, 'flutter_app', 'lib', 'services', 'services.dart'),
   'utf8'
 );
 const websiteAppCode = fs.readFileSync(
-  path.join(__dirname, 'website', 'app.js'),
+  path.join(ROOT_DIR, 'website', 'app.js'),
   'utf8'
 );
 const adminPaymentCode = fs.readFileSync(
-  path.join(__dirname, 'admin_dashboard', 'src', 'views', 'PaymentManagementView.jsx'),
+  path.join(ROOT_DIR, 'admin_dashboard', 'src', 'views', 'PaymentManagementView.jsx'),
   'utf8'
 );
 

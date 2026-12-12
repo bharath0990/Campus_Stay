@@ -27,7 +27,7 @@ console.log(' CAMPUSSTAY PHASE 3 FULL APPLICATION & CROSS-PLATFORM VERIFICATION 
 console.log('='.repeat(80));
 
 // Paths
-const ROOT_DIR = __dirname;
+const ROOT_DIR = path.resolve(__dirname, '..');
 const MIGRATION_P1 = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000001_phase1_critical_security_remediation.sql');
 const MIGRATION_P2 = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000002_phase2_complete_fintech_architecture.sql');
 const MIGRATION_P3 = path.join(ROOT_DIR, 'supabase', 'migrations', '20261103000003_phase3_cross_platform_complete_features.sql');
